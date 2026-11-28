@@ -8,23 +8,41 @@ import {
 } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { JwtService } from '@nestjs/jwt';
+import * as crypto from 'crypto';
 import { IS_PUBLIC_KEY } from '../decorators/public.decorator';
 import { PrismaService } from '../../database/prisma.service';
 
-interface JwtPayloadShape {
+export interface JwtPayloadShape {
   sub: string;
   email?: string;
   role?: string;
   name?: string;
   organizationId?: string;
   isSuperAdmin?: boolean;
+  jti?: string;
+  pwdVer?: string;
+  exp?: number;
+}
+
+export function computePasswordVersion(passwordHash: string): string {
+  return crypto
+    .createHash('sha256')
+    .update(`celra-pwd-ver:${passwordHash}`)
+    .digest('hex')
+    .slice(0, 16);
 }
 
 @Injectable()
 export class JwtAuthGuard implements CanActivate {
   private readonly logger = new Logger(JwtAuthGuard.name);
-  // Bộ nhớ đệm ngắn hạn (60 giây) tránh bắn hàng chục câu query user.findUnique lặp lại mỗi giây
-  private readonly activeUserCache = new Map<string, number>();
+
+  // Cache ngắn hạn 60s kèm dấu vân tay mật khẩu (pwdVer) để thu hồi tức thì mọi JWT cũ khi đổi/reset mật khẩu
+  private static readonly activeUserCache = new Map<
+    string,
+    { expiresAt: number; pwdVer: string }
+  >();
+  // Danh sách thu hồi tức thì theo JTI khi người dùng bấm Đăng xuất chủ động
+  private static readonly revokedTokenJtis = new Map<string, number>();
   private readonly USER_CACHE_TTL_MS = 60 * 1000;
 
   constructor(
@@ -32,6 +50,40 @@ export class JwtAuthGuard implements CanActivate {
     private readonly reflector: Reflector,
     private readonly prisma: PrismaService,
   ) {}
+
+  public static invalidateUserSessionCache(userId: string): void {
+    JwtAuthGuard.activeUserCache.delete(userId);
+  }
+
+  public static revokeTokenJti(jti?: string, expUnixSeconds?: number): void {
+    if (!jti) return;
+    const now = Date.now();
+    // Dọn các JTI đã hết hạn tự nhiên trước khi lưu mới
+    if (JwtAuthGuard.revokedTokenJtis.size >= 2000) {
+      for (const [k, expMs] of JwtAuthGuard.revokedTokenJtis.entries()) {
+        if (expMs <= now) {
+          JwtAuthGuard.revokedTokenJtis.delete(k);
+        }
+      }
+      if (JwtAuthGuard.revokedTokenJtis.size >= 2000) {
+        const oldest = JwtAuthGuard.revokedTokenJtis.keys().next().value;
+        if (oldest) JwtAuthGuard.revokedTokenJtis.delete(oldest);
+      }
+    }
+    const expiresAtMs = expUnixSeconds ? expUnixSeconds * 1000 : now + 7 * 24 * 60 * 60 * 1000;
+    JwtAuthGuard.revokedTokenJtis.set(jti, expiresAtMs);
+  }
+
+  public static isTokenRevoked(jti?: string): boolean {
+    if (!jti) return false;
+    const expMs = JwtAuthGuard.revokedTokenJtis.get(jti);
+    if (!expMs) return false;
+    if (expMs <= Date.now()) {
+      JwtAuthGuard.revokedTokenJtis.delete(jti);
+      return false;
+    }
+    return true;
+  }
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
     const isPublic = this.reflector.getAllAndOverride<boolean>(IS_PUBLIC_KEY, [
@@ -52,7 +104,7 @@ export class JwtAuthGuard implements CanActivate {
 
     const token = authHeader.split(' ')[1];
 
-    // Bước 1: Xác thực chữ ký & hạn JWT (chỉ lỗi ở bước này mới là 401 hết hạn/sai token)
+    // Bước 1: Xác thực chữ ký & hạn JWT
     let payload: JwtPayloadShape;
     try {
       payload = await this.jwtService.verifyAsync<JwtPayloadShape>(token);
@@ -60,19 +112,23 @@ export class JwtAuthGuard implements CanActivate {
       throw new UnauthorizedException('Token không hợp lệ hoặc đã hết hạn');
     }
 
-    // Bước 2: Kiểm tra tài khoản người dùng có còn tồn tại trong DB không
-    // Nếu tài khoản đã bị xóa khỏi hệ thống thì chặn ngay lập tức và trả về 401.
-    // Nếu DB tạm thời quá tải/mất kết nối -> trả về 503 để KHÔNG đá nhầm người dùng ra màn hình đăng nhập.
+    // Bước 2: Kiểm tra danh sách thu hồi khi người dùng đã bấm Đăng xuất
+    if (payload.jti && JwtAuthGuard.isTokenRevoked(payload.jti)) {
+      throw new UnauthorizedException('Phiên đăng nhập này đã kết thúc. Vui lòng đăng nhập lại.');
+    }
+
+    // Bước 3: Kiểm tra tài khoản tồn tại & đối chiếu dấu vân tay mật khẩu (pwdVer)
+    // Khi người dùng đổi hoặc đặt lại mật khẩu, passwordHash thay đổi -> pwdVer đổi ngay -> toàn bộ token cũ chết tức thì!
     if (payload.sub !== 'admin-virtual-system-id') {
       const now = Date.now();
-      const cachedExpiry = this.activeUserCache.get(payload.sub);
+      let cached = JwtAuthGuard.activeUserCache.get(payload.sub);
 
-      if (!cachedExpiry || cachedExpiry <= now) {
-        let dbUser: { id: string } | null = null;
+      if (!cached || cached.expiresAt <= now) {
+        let dbUser: { id: string; passwordHash: string } | null = null;
         try {
           dbUser = await this.prisma.user.findUnique({
             where: { id: payload.sub },
-            select: { id: true },
+            select: { id: true, passwordHash: true },
           });
         } catch (dbErr: unknown) {
           const msg = dbErr instanceof Error ? dbErr.message : String(dbErr);
@@ -83,17 +139,28 @@ export class JwtAuthGuard implements CanActivate {
         }
 
         if (!dbUser) {
-          this.activeUserCache.delete(payload.sub);
+          JwtAuthGuard.activeUserCache.delete(payload.sub);
           throw new UnauthorizedException('Tài khoản đã bị xóa hoặc không còn tồn tại trên hệ thống');
         }
 
-        if (this.activeUserCache.size >= 1000) {
-          const oldestKey = this.activeUserCache.keys().next().value;
+        const currentPwdVer = computePasswordVersion(dbUser.passwordHash);
+        if (JwtAuthGuard.activeUserCache.size >= 1000) {
+          const oldestKey = JwtAuthGuard.activeUserCache.keys().next().value;
           if (oldestKey) {
-            this.activeUserCache.delete(oldestKey);
+            JwtAuthGuard.activeUserCache.delete(oldestKey);
           }
         }
-        this.activeUserCache.set(payload.sub, now + this.USER_CACHE_TTL_MS);
+        cached = {
+          expiresAt: now + this.USER_CACHE_TTL_MS,
+          pwdVer: currentPwdVer,
+        };
+        JwtAuthGuard.activeUserCache.set(payload.sub, cached);
+      }
+
+      if (!payload.pwdVer || payload.pwdVer !== cached.pwdVer) {
+        throw new UnauthorizedException(
+          'Phiên đăng nhập cũ đã hết hiệu lực do mật khẩu đã được thay đổi. Vui lòng đăng nhập lại.',
+        );
       }
     }
 

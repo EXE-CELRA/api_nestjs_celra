@@ -13,19 +13,13 @@ generator client {
 
 enum UserRole {
   owner
-  hr_staff
-  internal_accountant
-  service_accountant
-  expert
+  staff
   admin
 }
 
 enum WaitingOnRole {
   owner
-  hr_staff
-  internal_accountant
-  service_accountant
-  expert
+  staff
   admin
   none
 }
@@ -69,7 +63,6 @@ enum TaskStatus {
   pending_assignee
   in_progress
   waiting_verification
-  need_expert
   completed
   cancelled
 }
@@ -190,7 +183,7 @@ model User {
   timelineEvents       TaskTimelineEvent[]
   notifications        ComplianceNotification[]
   calendarNotes        CalendarNote[]
-  conversations        Conversation[]
+  tablePreferences     UserTablePreference[]
 
   @@map("nguoi_dung")
 }
@@ -239,7 +232,7 @@ model Organization {
   citExpenses        CitExpense[]
   aiLogs             AiSystem[]
   subscriptionInvoices SubscriptionInvoice[]
-  conversations      Conversation[]
+  legalUpdateAcks    OrgLegalUpdateAck[]
 
   @@map("doanh_nghiep")
 }
@@ -762,37 +755,40 @@ model AiSystem {
   @@map("cau_hinh_va_luu_luong_ai")
 }
 
-// ===================== QUẢN LÝ LỊCH SỬ HỘI THOẠI AI CHATBOT =====================
+// ===================== CẤU HÌNH GIAO DIỆN BẢNG THEO NGƯỜI DÙNG (ĐỒNG BỘ ĐA THIẾT BỊ) =====================
 
-model Conversation {
-  id             String                @id @default(uuid())
-  userId         String                @map("id_nguoi_dung")
-  organizationId String                @map("id_doanh_nghiep")
-  title          String                @map("tieu_de")
-  status         String                @default("active") @map("trang_thai")
-  createdAt      DateTime              @default(now()) @map("ngay_tao")
-  updatedAt      DateTime              @updatedAt @map("ngay_cap_nhat")
+model UserTablePreference {
+  id                String   @id @default(uuid())
+  userId            String   @map("id_nguoi_dung")
+  organizationScope String   @default("GLOBAL") @map("pham_vi_doanh_nghiep")
+  tableKey          String   @map("ma_bang")
+  columnsConfig     Json     @map("cau_hinh_cot")
+  createdAt         DateTime @default(now()) @map("ngay_tao")
+  updatedAt         DateTime @updatedAt @map("ngay_cap_nhat")
 
-  user           User                  @relation(fields: [userId], references: [id], onDelete: Cascade)
-  organization   Organization          @relation(fields: [organizationId], references: [id], onDelete: Cascade)
-  messages       ConversationMessage[]
+  user              User     @relation(fields: [userId], references: [id], onDelete: Cascade)
 
-  @@index([organizationId, userId])
-  @@index([organizationId, updatedAt])
-  @@map("cuoc_tro_chuyen")
+  @@unique([userId, organizationScope, tableKey])
+  @@index([userId, tableKey])
+  @@map("cau_hinh_bang_nguoi_dung")
 }
 
-model ConversationMessage {
+// ===================== XÁC NHẬN CẬP NHẬT VĂN BẢN PHÁP LUẬT THEO DOANH NGHIỆP =====================
+
+model OrgLegalUpdateAck {
   id             String       @id @default(uuid())
-  conversationId String       @map("id_cuoc_tro_chuyen")
-  role           String       @map("vai_tro") // "user" | "assistant"
-  content        String       @db.Text @map("noi_dung")
-  metadata       Json?        @default("{}") @map("du_lieu_bo_sung")
-  status         String       @default("completed") @map("trang_thai") // "sending" | "completed" | "failed"
-  createdAt      DateTime     @default(now()) @map("ngay_tao")
+  organizationId String       @map("id_doanh_nghiep")
+  sourceType     String       @map("loai_nguon")
+  sourceCode     String       @map("ma_nguon")
+  sourceVersion  String       @map("phien_ban_nguon")
+  status         String       @default("CONFIRMED") @map("trang_thai")
+  selectedOption String?      @map("lua_chon_xac_nhan")
+  confirmedById  String?      @map("id_nguoi_xac_nhan")
+  confirmedAt    DateTime     @default(now()) @map("ngay_xac_nhan")
 
-  conversation   Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
 
-  @@index([conversationId, createdAt])
-  @@map("tin_nhan_cuoc_tro_chuyen")
+  @@unique([organizationId, sourceCode, sourceVersion])
+  @@index([organizationId, status])
+  @@map("xac_nhan_cap_nhat_phap_luat")
 }
