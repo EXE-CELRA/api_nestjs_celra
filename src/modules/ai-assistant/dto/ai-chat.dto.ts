@@ -3,6 +3,20 @@ import { Type } from 'class-transformer';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Priority, UserRole } from '@prisma/client';
 
+export class CreateConversationDto {
+  @ApiPropertyOptional({ example: 'Hỏi về mức thuế suất TNDN 2026' })
+  @IsOptional()
+  @IsString()
+  title?: string;
+}
+
+export class UpdateConversationTitleDto {
+  @ApiProperty({ example: 'Hỏi về mức thuế suất TNDN 2026' })
+  @IsNotEmpty()
+  @IsString()
+  title!: string;
+}
+
 export class ChatHistoryItemDto {
   @ApiProperty({ enum: ['user', 'assistant'], example: 'user' })
   @IsIn(['user', 'assistant'])

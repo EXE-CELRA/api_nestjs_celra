@@ -5,11 +5,12 @@ import {
   OnModuleInit,
   OnModuleDestroy,
   ForbiddenException,
+  BadRequestException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '../../database/prisma.service';
 import { AIChatMessageDto, AcceptProposalDto, UpdateLegalRuleDto } from './dto/ai-chat.dto';
-import { TaskStatus, UserRole, WaitingOnRole, TimelineEventType } from '@prisma/client';
+import { TaskStatus, UserRole, WaitingOnRole, TimelineEventType, Prisma } from '@prisma/client';
 import * as crypto from 'crypto';
 import {
   cleanDLPLUrl,
@@ -154,11 +155,282 @@ export class AIAssistantService implements OnModuleInit, OnModuleDestroy {
   }
 
   // ============================================================================
+  // HỆ THỐNG QUẢN LÝ LỊCH SỬ HỘI THOẠI (CHAT CONVERSATIONS & SESSIONS)
+  // ============================================================================
+
+  generateConversationTitle(message: string): string {
+    const cleaned = (message || '').replace(/[\r\n\t]+/g, ' ').trim();
+    if (!cleaned) return 'Cuộc trò chuyện mới';
+    return cleaned.length > 60 ? cleaned.slice(0, 57) + '...' : cleaned;
+  }
+
+  private async getFallbackUserId(orgId: string): Promise<string | null> {
+    try {
+      const membership = await this.prisma.membership.findFirst({
+        where: { organizationId: orgId },
+        select: { userId: true },
+      });
+      if (membership?.userId) return membership.userId;
+      const user = await this.prisma.user.findFirst({ select: { id: true } });
+      return user?.id || null;
+    } catch {
+      return null;
+    }
+  }
+
+  private async persistAndFormatResponse(
+    activeConv: { id: string; title: string } | null,
+    payload: {
+      content: string;
+      answer?: string;
+      actionType?: 'info' | 'open_compliance_audit' | 'task_proposal' | 'enterprise_audit' | string;
+      citations?: LegalCitation[];
+      isEnterpriseQuery?: boolean;
+      verificationChecklist?: unknown[];
+      ctaButton?: { text: string; action: string };
+      proposedChecklists?: unknown[];
+      attachedFiles?: Array<{ fileId: string; fileName: string; fileType: string; fileSize?: string }>;
+      confidenceLevel?: string;
+      confidenceReason?: string;
+    },
+    status: 'completed' | 'failed' = 'completed',
+  ) {
+    let savedMsgId = `msg-${Date.now()}`;
+    let createdAtStr = new Date().toISOString();
+
+    if (activeConv) {
+      try {
+        const savedAssistantMsg = await this.prisma.conversationMessage.create({
+          data: {
+            conversationId: activeConv.id,
+            role: 'assistant',
+            content: payload.content,
+            status,
+            metadata: {
+              citations: payload.citations || [],
+              actionType: payload.actionType || 'info',
+              isEnterpriseQuery: payload.isEnterpriseQuery || false,
+              verificationChecklist: payload.verificationChecklist || [],
+              ctaButton: payload.ctaButton || null,
+              proposedChecklists: payload.proposedChecklists || [],
+              attachedFiles: payload.attachedFiles || [],
+              confidenceLevel: payload.confidenceLevel || 'high',
+              confidenceReason: payload.confidenceReason || '',
+            } as unknown as Prisma.InputJsonValue,
+          },
+        });
+        savedMsgId = savedAssistantMsg.id;
+        createdAtStr = savedAssistantMsg.createdAt.toISOString();
+
+        await this.prisma.conversation.update({
+          where: { id: activeConv.id },
+          data: { updatedAt: new Date() },
+        });
+      } catch (dbErr: unknown) {
+        this.logger.warn(`Lỗi lưu phản hồi AI vào DB: ${(dbErr as Error)?.message}`);
+      }
+    }
+
+    return {
+      messageId: savedMsgId,
+      conversationId: activeConv?.id,
+      conversationTitle: activeConv?.title,
+      sender: 'assistant',
+      content: payload.content,
+      answer: payload.answer || payload.content,
+      actionType: payload.actionType || 'info',
+      isEnterpriseQuery: payload.isEnterpriseQuery || false,
+      verificationChecklist: payload.verificationChecklist || [],
+      citations: payload.citations || [],
+      attachedFiles: payload.attachedFiles || [],
+      ctaButton: payload.ctaButton,
+      confidenceLevel: payload.confidenceLevel || 'high',
+      confidenceReason: payload.confidenceReason,
+      proposedChecklists: payload.proposedChecklists || [],
+      createdAt: createdAtStr,
+    };
+  }
+
+  async getConversations(orgId: string, userId: string) {
+    if (!orgId || !userId) return [];
+    const convs = await this.prisma.conversation.findMany({
+      where: {
+        organizationId: orgId,
+        userId: userId,
+        status: { not: 'deleted' },
+      },
+      include: {
+        messages: {
+          orderBy: { createdAt: 'desc' },
+          take: 1,
+          select: { content: true, role: true, createdAt: true },
+        },
+        _count: {
+          select: { messages: true },
+        },
+      },
+      orderBy: { updatedAt: 'desc' },
+    });
+
+    return convs.map((c) => ({
+      id: c.id,
+      userId: c.userId,
+      enterpriseId: c.organizationId,
+      organizationId: c.organizationId,
+      title: c.title,
+      status: c.status,
+      createdAt: c.createdAt,
+      updatedAt: c.updatedAt,
+      messageCount: c._count.messages,
+      lastMessage: c.messages[0]?.content
+        ? c.messages[0].content.slice(0, 120)
+        : '',
+      lastMessageRole: c.messages[0]?.role || null,
+      lastMessageAt: c.messages[0]?.createdAt || c.updatedAt,
+    }));
+  }
+
+  async createConversation(orgId: string, userId: string, title?: string) {
+    if (!orgId || !userId) {
+      throw new BadRequestException('Thiếu thông tin người dùng hoặc doanh nghiệp');
+    }
+    const cleanTitle = (title || '').trim() || 'Cuộc trò chuyện mới';
+    const conv = await this.prisma.conversation.create({
+      data: {
+        organizationId: orgId,
+        userId: userId,
+        title: cleanTitle,
+        status: 'active',
+      },
+    });
+
+    return {
+      id: conv.id,
+      userId: conv.userId,
+      enterpriseId: conv.organizationId,
+      organizationId: conv.organizationId,
+      title: conv.title,
+      status: conv.status,
+      createdAt: conv.createdAt,
+      updatedAt: conv.updatedAt,
+      messages: [],
+    };
+  }
+
+  async getConversationDetail(orgId: string, userId: string, conversationId: string) {
+    if (!orgId || !userId || !conversationId) {
+      throw new NotFoundException('Không tìm thấy cuộc trò chuyện');
+    }
+    const conv = await this.prisma.conversation.findUnique({
+      where: { id: conversationId },
+      include: {
+        messages: {
+          orderBy: { createdAt: 'asc' },
+        },
+      },
+    });
+
+    if (!conv || conv.status === 'deleted') {
+      throw new NotFoundException('Cuộc trò chuyện không tồn tại');
+    }
+
+    if (conv.organizationId !== orgId) {
+      throw new ForbiddenException('Bạn không có quyền truy cập cuộc trò chuyện của doanh nghiệp khác');
+    }
+
+    if (conv.userId !== userId) {
+      throw new ForbiddenException('Bạn không có quyền truy cập cuộc trò chuyện của người dùng khác');
+    }
+
+    return {
+      id: conv.id,
+      userId: conv.userId,
+      enterpriseId: conv.organizationId,
+      organizationId: conv.organizationId,
+      title: conv.title,
+      status: conv.status,
+      createdAt: conv.createdAt,
+      updatedAt: conv.updatedAt,
+      messages: conv.messages.map((m) => {
+        const meta = (m.metadata as Record<string, unknown>) || {};
+        return {
+          id: m.id,
+          role: m.role,
+          sender: m.role === 'user' ? 'USER' : 'AI',
+          text: m.content,
+          content: m.content,
+          status: m.status,
+          createdAt: m.createdAt,
+          timestamp: new Date(m.createdAt).toLocaleTimeString('vi-VN', {
+            hour: '2-digit',
+            minute: '2-digit',
+          }),
+          citations: meta.citations || [],
+          attachedFiles: meta.attachedFiles || [],
+          actionType: meta.actionType || 'info',
+          isEnterpriseQuery: meta.isEnterpriseQuery || false,
+          verificationChecklist: meta.verificationChecklist || [],
+          ctaButton: meta.ctaButton || undefined,
+          proposedChecklists: meta.proposedChecklists || [],
+        };
+      }),
+    };
+  }
+
+  async updateConversationTitle(
+    orgId: string,
+    userId: string,
+    conversationId: string,
+    title: string,
+  ) {
+    const conv = await this.prisma.conversation.findUnique({
+      where: { id: conversationId },
+    });
+    if (!conv) {
+      throw new NotFoundException('Cuộc trò chuyện không tồn tại');
+    }
+    if (conv.organizationId !== orgId || conv.userId !== userId) {
+      throw new ForbiddenException('Bạn không có quyền chỉnh sửa cuộc trò chuyện này');
+    }
+    const cleanTitle = (title || '').trim() || 'Cuộc trò chuyện không tên';
+    return this.prisma.conversation.update({
+      where: { id: conversationId },
+      data: { title: cleanTitle },
+    });
+  }
+
+  async deleteConversation(orgId: string, userId: string, conversationId: string) {
+    const conv = await this.prisma.conversation.findUnique({
+      where: { id: conversationId },
+    });
+    if (!conv) {
+      throw new NotFoundException('Cuộc trò chuyện không tồn tại');
+    }
+    if (conv.organizationId !== orgId || conv.userId !== userId) {
+      throw new ForbiddenException('Bạn không có quyền xóa cuộc trò chuyện này');
+    }
+    await this.prisma.conversation.delete({
+      where: { id: conversationId },
+    });
+    return { success: true, message: 'Đã xóa cuộc trò chuyện thành công' };
+  }
+
+  // ============================================================================
   // LUỒNG CHÍNH 1: TƯ VẤN PHÁP LÝ & RÀ SOÁT TUÂN THỦ AI (ORCHESTRATOR)
   // ============================================================================
-  async chat(orgId: string, dto: AIChatMessageDto) {
+  async chat(orgId: string, userIdOrDto: string | AIChatMessageDto, maybeDto?: AIChatMessageDto) {
     if (!orgId) {
       throw new NotFoundException('Thiếu x-organization-id: không xác định được doanh nghiệp');
+    }
+
+    let userId: string = 'system';
+    let dto: AIChatMessageDto;
+
+    if (typeof userIdOrDto === 'string') {
+      userId = userIdOrDto;
+      dto = maybeDto || {};
+    } else {
+      dto = userIdOrDto || {};
     }
 
     const org = await this.prisma.organization.findUnique({
@@ -213,19 +485,164 @@ export class AIAssistantService implements OnModuleInit, OnModuleDestroy {
     };
 
     const rawMessage = (dto.message || dto.question || '').trim();
+
+    // 1.5. Khởi tạo / Tìm nạp Cuộc trò chuyện (Conversation) để lưu trữ vào DB
+    let activeConv: { id: string; title: string; organizationId: string; userId: string } | null = null;
+    try {
+      if (dto.conversationId) {
+        const existing = await this.prisma.conversation.findUnique({
+          where: { id: dto.conversationId },
+        });
+        if (existing) {
+          if (existing.organizationId !== orgId) {
+            throw new ForbiddenException(
+              'Bạn không có quyền truy cập cuộc trò chuyện của doanh nghiệp khác',
+            );
+          }
+          if (userId !== 'system' && existing.userId !== userId) {
+            throw new ForbiddenException(
+              'Bạn không có quyền truy cập cuộc trò chuyện của người dùng khác',
+            );
+          }
+          activeConv = existing;
+        } else {
+          const isUuid =
+            /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+              dto.conversationId,
+            );
+          const initialTitle = this.generateConversationTitle(rawMessage);
+          const effectiveUserId =
+            userId !== 'system'
+              ? userId
+              : org.createdById || (await this.getFallbackUserId(orgId));
+          if (effectiveUserId) {
+            activeConv = await this.prisma.conversation
+              .create({
+                data: {
+                  ...(isUuid ? { id: dto.conversationId } : {}),
+                  organizationId: orgId,
+                  userId: effectiveUserId,
+                  title: initialTitle,
+                  status: 'active',
+                },
+              })
+              .catch(async () => {
+                return this.prisma.conversation.create({
+                  data: {
+                    organizationId: orgId,
+                    userId: effectiveUserId,
+                    title: initialTitle,
+                    status: 'active',
+                  },
+                });
+              });
+          }
+        }
+      } else {
+        const initialTitle = this.generateConversationTitle(rawMessage);
+        const effectiveUserId =
+          userId !== 'system'
+            ? userId
+            : org.createdById || (await this.getFallbackUserId(orgId));
+        if (effectiveUserId) {
+          activeConv = await this.prisma.conversation.create({
+            data: {
+              organizationId: orgId,
+              userId: effectiveUserId,
+              title: initialTitle,
+              status: 'active',
+            },
+          });
+        }
+      }
+    } catch (convErr) {
+      if (convErr instanceof ForbiddenException) {
+        throw convErr;
+      }
+      this.logger.warn(`Lỗi quản lý Conversation: ${(convErr as Error)?.message}`);
+    }
+
+    if (
+      activeConv &&
+      (activeConv.title === 'Cuộc trò chuyện mới' || !activeConv.title) &&
+      rawMessage
+    ) {
+      const generatedTitle = this.generateConversationTitle(rawMessage);
+      if (generatedTitle && generatedTitle !== 'Cuộc trò chuyện mới') {
+        await this.prisma.conversation
+          .update({
+            where: { id: activeConv.id },
+            data: { title: generatedTitle },
+          })
+          .catch(() => {});
+        activeConv.title = generatedTitle;
+      }
+    }
+
+    // 1.8. Nhận diện tệp tài liệu riêng do người dùng đính kèm trong khung chat
+    const requestedFileIds = dto.fileIds || (dto.fileId ? [dto.fileId] : undefined);
+    const relevantFiles = this.chatFileService.getFilesByContext(
+      orgId,
+      requestedFileIds,
+      dto.conversationId,
+    );
+    const hasAttachedFiles = relevantFiles.length > 0;
+
+    // 1.9. Tự động nạp lịch sử từ DB nếu dto.history rỗng
+    let conversationHistory = dto.history || [];
+    if (conversationHistory.length === 0 && activeConv) {
+      try {
+        const previousDbMessages = await this.prisma.conversationMessage.findMany({
+          where: { conversationId: activeConv.id, status: 'completed' },
+          orderBy: { createdAt: 'desc' },
+          take: 10,
+        });
+        if (previousDbMessages.length > 0) {
+          previousDbMessages.reverse();
+          conversationHistory = previousDbMessages.map((m) => ({
+            role: m.role === 'user' ? ('user' as const) : ('assistant' as const),
+            content: m.content,
+          }));
+        }
+      } catch (histErr) {
+        this.logger.warn(`Lỗi nạp lịch sử tin nhắn từ DB: ${(histErr as Error)?.message}`);
+      }
+    }
+
+    // 1.10. Tự động lưu câu hỏi của người dùng vào Database ngay khi tiếp nhận
+    if (activeConv && rawMessage) {
+      await this.prisma.conversationMessage
+        .create({
+          data: {
+            conversationId: activeConv.id,
+            role: 'user',
+            content: rawMessage,
+            status: 'completed',
+            metadata: {
+              attachedFiles: relevantFiles.map((f) => ({
+                fileId: f.id,
+                fileName: f.fileName,
+                fileType: f.fileType,
+                fileSize: f.sizeFormatted,
+              })),
+            } as unknown as Prisma.InputJsonValue,
+          },
+        })
+        .catch((userMsgErr) => {
+          this.logger.warn(`Không thể lưu câu hỏi người dùng vào DB: ${(userMsgErr as Error)?.message}`);
+        });
+    }
+
     if (!rawMessage) {
       const welcome =
         'Xin chào! Tôi là Trợ Lý Chuyên Sâu Thuế TNDN CELRA. Bạn cần giải đáp câu hỏi nào về tạm nộp thuế TNDN 80%, quyết toán Mẫu 03/TNDN, bóc tách chi phí được trừ Mục B4 hay ưu đãi thuế suất TNDN?';
-      return {
-        messageId: `msg-${Date.now()}`,
-        sender: 'assistant',
+      return this.persistAndFormatResponse(activeConv, {
         content: welcome,
         answer: welcome,
         actionType: 'info',
         citations: [],
         proposedChecklists: [],
-        createdAt: new Date().toISOString(),
-      };
+      });
     }
 
     // 2. Xử lý mô phỏng tình huống giả sử in-memory (không ghi đè DB)
@@ -233,13 +650,16 @@ export class AIAssistantService implements OnModuleInit, OnModuleDestroy {
       rawMessage.toLowerCase().startsWith('xac nhan thong tin:') ||
       rawMessage.toLowerCase().startsWith('xác nhận thông tin:');
     if (isVerificationConfirm) {
-      return simulateHypotheticalChatConfirmation(orgId, org, rawMessage, this.logger);
+      const confirmResult = simulateHypotheticalChatConfirmation(orgId, org, rawMessage, this.logger);
+      return this.persistAndFormatResponse(activeConv, confirmResult);
     }
 
-    // 3. Domain Scope Guard (từ chối ngoài phạm vi thuế/doanh nghiệp)
-    if (!isTaxOrEnterpriseDomain(rawMessage)) {
+    // 3. Domain Scope Guard (từ chối ngoài phạm vi thuế/doanh nghiệp khi không có lịch sử hội thoại tiếp diễn)
+    const hasPriorHistory = conversationHistory.length > 0;
+    if (!hasPriorHistory && !hasAttachedFiles && !isTaxOrEnterpriseDomain(rawMessage)) {
       this.logger.log(`[OUT OF SCOPE] Câu hỏi ngoài phạm vi thuế & doanh nghiệp: "${rawMessage}"`);
-      return buildOutOfScopeRejectionResponse();
+      const outOfScopeResult = buildOutOfScopeRejectionResponse();
+      return this.persistAndFormatResponse(activeConv, outOfScopeResult);
     }
 
     const normalized = normalizeVietnameseText(rawMessage);
@@ -249,14 +669,6 @@ export class AIAssistantService implements OnModuleInit, OnModuleDestroy {
       .update(`${orgId}::${orgTimestamp}::${normalized}`)
       .digest('hex');
 
-    // 3.5. Nhận diện tệp tài liệu riêng do người dùng đính kèm trong khung chat
-    const requestedFileIds = dto.fileIds || (dto.fileId ? [dto.fileId] : undefined);
-    const relevantFiles = this.chatFileService.getFilesByContext(
-      orgId,
-      requestedFileIds,
-      dto.conversationId,
-    );
-    const hasAttachedFiles = relevantFiles.length > 0;
     const isFileQuery =
       hasAttachedFiles &&
       (Boolean(requestedFileIds && requestedFileIds.length > 0) ||
@@ -281,7 +693,7 @@ export class AIAssistantService implements OnModuleInit, OnModuleDestroy {
     const { isSelfOrgSubject, isEnterpriseQuery, auditReport, denseContext } =
       buildEnterpriseDenseContext(org, normalized, financialSnapshot, tasks);
 
-    const hasConversationHistory = Array.isArray(dto.history) && dto.history.length > 0;
+    const hasConversationHistory = Array.isArray(conversationHistory) && conversationHistory.length > 0;
 
     // 5. Trả lời trực tiếp từ DB (0 API, 0 LLM) cho câu hỏi hồ sơ/số liệu đơn thuần (không áp dụng khi đang hỏi nối tiếp hoặc có tệp)
     if (!hasConversationHistory && !hasAttachedFiles) {
@@ -292,7 +704,7 @@ export class AIAssistantService implements OnModuleInit, OnModuleDestroy {
         financialSnapshot,
       );
       if (directDbAnswer) {
-        return directDbAnswer;
+        return this.persistAndFormatResponse(activeConv, directDbAnswer);
       }
     }
 
@@ -307,16 +719,12 @@ export class AIAssistantService implements OnModuleInit, OnModuleDestroy {
     const current = this.dailyQueryTracker.get(trackerKey);
     const maxDaily = process.env.NODE_ENV !== 'production' ? 200 : 30;
     if (current && current.count >= maxDaily && current.date === today) {
-      return {
-        messageId: `msg-${Date.now()}`,
-        sender: 'assistant',
-        content:
-          `Bạn đã đạt giới hạn ${maxDaily} lượt hỏi hôm nay. Vui lòng quay lại vào ngày mai hoặc sử dụng Rà soát Tuân thủ để nhận tư vấn chi tiết.`,
+      return this.persistAndFormatResponse(activeConv, {
+        content: `Bạn đã đạt giới hạn ${maxDaily} lượt hỏi hôm nay. Vui lòng quay lại vào ngày mai hoặc sử dụng Rà soát Tuân thủ để nhận tư vấn chi tiết.`,
         actionType: 'info',
         citations: [],
         proposedChecklists: [],
-        createdAt: new Date().toISOString(),
-      };
+      });
     }
     this.dailyQueryTracker.set(trackerKey, { count: (current?.count || 0) + 1, date: today });
 
@@ -345,9 +753,7 @@ export class AIAssistantService implements OnModuleInit, OnModuleDestroy {
         proposedChecklist?: unknown;
       } | null;
       this.logger.log(`[LOCAL RULE HIT] ${matchedLocalRule.code} - ${matchedLocalRule.title}`);
-      return {
-        messageId: `msg-${Date.now()}`,
-        sender: 'assistant',
+      return this.persistAndFormatResponse(activeConv, {
         content: cond?.content || matchedLocalRule.conditionSummary,
         answer: cond?.answer || matchedLocalRule.conditionSummary,
         actionType: 'task_proposal',
@@ -356,17 +762,14 @@ export class AIAssistantService implements OnModuleInit, OnModuleDestroy {
         confidenceLevel: 'high',
         confidenceReason: 'Tra cứu trực tiếp từ Kho Quy định Pháp luật nội bộ của hệ thống (0 API)',
         proposedChecklists: cond?.proposedChecklist ? [cond.proposedChecklist] : [],
-        createdAt: new Date().toISOString(),
-      };
+      });
     }
 
-    // 8. Tra cứu Cache 30 ngày (bỏ qua khi có dto.history hoặc tệp đính kèm)
+    // 8. Tra cứu Cache 30 ngày (bỏ qua khi có conversationHistory hoặc tệp đính kèm)
     const cached = hasConversationHistory || hasAttachedFiles ? undefined : this.queryCache.get(cacheKey);
     if (cached && Date.now() - cached.timestamp < this.CACHE_TTL_MS) {
       this.logger.log(`[CACHE HIT - 30 ngày] Phục vụ câu hỏi từ Local Cache (0 API)`);
-      return {
-        messageId: `msg-${Date.now()}`,
-        sender: 'assistant',
+      return this.persistAndFormatResponse(activeConv, {
         content: cached.content,
         answer: cached.content,
         actionType: cached.actionType,
@@ -375,8 +778,7 @@ export class AIAssistantService implements OnModuleInit, OnModuleDestroy {
         citations: cached.citations,
         confidenceLevel: 'high',
         proposedChecklists: cached.proposedChecklists,
-        createdAt: new Date().toISOString(),
-      };
+      });
     }
 
     // 9. Đối chiếu văn bản pháp luật từ DB & DLPL on-demand (không gửi ContextFact riêng tư ra ngoài)
@@ -386,16 +788,13 @@ export class AIAssistantService implements OnModuleInit, OnModuleDestroy {
     // 10. Gọi AI Provider (hoặc Fallback nếu chưa cấu hình / gặp lỗi)
     const aiCfg = await this.getResolvedAIConfig();
     if (!aiCfg.isConnected || !aiCfg.apiKey) {
-      return {
-        messageId: `msg-${Date.now()}`,
-        sender: 'assistant',
+      return this.persistAndFormatResponse(activeConv, {
         content: `⚠️ **Trợ lý AI chưa được kích hoạt:**\n\nHệ thống chưa ghi nhận API Key của AI Copilot (Google Gemini hoặc OpenCode / DeepSeek). Quản trị viên (Admin) cần truy cập vào mục **Tri Thức Luật & Quota AI** -> bấm **"Đổi Key & Model"** để kết nối API Key và kích hoạt mô hình trước khi người dùng có thể trò chuyện.\n\n*Nếu bạn là Quản trị viên, vui lòng vào trang Quản trị để cập nhật Key.*`,
         answer: 'Trợ lý AI chưa được cấu hình API Key bởi Quản trị viên.',
         actionType: 'info',
         citations: [],
         proposedChecklists: [],
-        createdAt: new Date().toISOString(),
-      };
+      });
     }
 
     let replyContent = '';
@@ -411,7 +810,7 @@ export class AIAssistantService implements OnModuleInit, OnModuleDestroy {
       const llmResult = await this.callLLMWithFailover(
         aiCfg,
         systemPrompt,
-        dto.history || [],
+        conversationHistory,
         rawMessage,
         org,
       );
@@ -456,9 +855,7 @@ export class AIAssistantService implements OnModuleInit, OnModuleDestroy {
       this.setLruCache(this.queryCache, cacheKey, resultPayload, 500);
     }
 
-    return {
-      messageId: `msg-${Date.now()}`,
-      sender: 'assistant',
+    return this.persistAndFormatResponse(activeConv, {
       content: replyContent,
       answer: replyContent,
       actionType: resultPayload.actionType,
@@ -478,8 +875,7 @@ export class AIAssistantService implements OnModuleInit, OnModuleDestroy {
           ? 'Phân tích đối chiếu dữ liệu tuân thủ Doanh nghiệp & Căn cứ Pháp luật'
           : 'Giải thích quy định pháp luật & Căn cứ pháp lý hiện hành',
       proposedChecklists: [],
-      createdAt: new Date().toISOString(),
-    };
+    });
   }
 
   private async resolveLegalGrounding(

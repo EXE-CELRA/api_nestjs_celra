@@ -186,12 +186,14 @@ export function tryBuildDirectDbResponse(
 
   const isRevenueQuery =
     !isComplianceOrTaxAsk &&
-    ((isSelfOrgSubject && /(doanh thu cua (toi|dn|cong ty)|tong thu cua (toi|dn|cong ty)|doanh thu nam nay cua toi)/i.test(normalized)) ||
+    ((isSelfOrgSubject && /(doanh thu (cua )?(toi|dn|cong ty)|tong thu (cua )?(toi|dn|cong ty)|doanh thu nam nay|doanh thu cong ty)/i.test(normalized)) ||
       /^(doanh thu|tong doanh thu)$/i.test(normalized));
   const isExpenseQuery =
-    !isComplianceOrTaxAsk &&
-    ((isSelfOrgSubject && /(tong chi phi cua (toi|dn|cong ty)|chi phi nam nay cua toi)/i.test(normalized)) ||
-      /^(chi phi|tong chi phi)$/i.test(normalized));
+    (isSelfOrgSubject &&
+      /(tong chi phi (cua )?(toi|dn|cong ty)|chi phi (cua )?(toi|dn|cong ty)|chi phi nam nay|chi phi doanh nghiep|cac khoan muc b4)/i.test(
+        normalized,
+      )) ||
+    /^(chi phi|tong chi phi)$/i.test(normalized);
   const isTaxEstimateQuery =
     !isComplianceOrTaxAsk &&
     ((isSelfOrgSubject && /(tam tinh thue tndn cua (toi|dn|cong ty)|uoc tinh thue tndn cua (toi|dn|cong ty))/i.test(normalized)) ||

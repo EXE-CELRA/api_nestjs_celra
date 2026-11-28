@@ -3,6 +3,7 @@ import {
   Post,
   Get,
   Put,
+  Delete,
   Param,
   Body,
   UseGuards,
@@ -15,7 +16,13 @@ import type { Request } from 'express';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { ApiTags, ApiOperation, ApiBearerAuth, ApiHeader, ApiParam, ApiConsumes } from '@nestjs/swagger';
 import { AIAssistantService } from './ai-assistant.service';
-import { AIChatMessageDto, AcceptProposalDto, UpdateLegalRuleDto } from './dto/ai-chat.dto';
+import {
+  AIChatMessageDto,
+  AcceptProposalDto,
+  UpdateLegalRuleDto,
+  CreateConversationDto,
+  UpdateConversationTitleDto,
+} from './dto/ai-chat.dto';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { OrganizationMembershipGuard } from '../../common/guards/organization-membership.guard';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
@@ -55,14 +62,85 @@ export class AIAssistantController {
   @Post('chat')
   @UseGuards(OrganizationMembershipGuard)
   @ApiHeader({ name: 'x-organization-id', description: 'ID Doanh nghiệp' })
-  @ApiOperation({ summary: 'Gửi câu hỏi tuân thủ đến Trợ lý AI (kèm nạp bối cảnh Context Facts)' })
+  @ApiOperation({ summary: 'Gửi câu hỏi tuân thủ đến Trợ lý AI (kèm nạp bối cảnh Context Facts và tự động lưu Database)' })
   async chat(
     @Req() req: AuthenticatedOrgRequest,
     @Headers('x-organization-id') orgId: string,
+    @CurrentUser('sub') userId: string,
     @Body() dto: AIChatMessageDto,
   ) {
     const targetOrgId = req.validatedOrgId || orgId;
-    return this.aiService.chat(targetOrgId, dto);
+    return this.aiService.chat(targetOrgId, userId, dto);
+  }
+
+  @Get('conversations')
+  @UseGuards(OrganizationMembershipGuard)
+  @ApiHeader({ name: 'x-organization-id', description: 'ID Doanh nghiệp' })
+  @ApiOperation({ summary: 'Lấy danh sách các cuộc trò chuyện đã lưu của người dùng theo doanh nghiệp' })
+  async getConversations(
+    @Req() req: AuthenticatedOrgRequest,
+    @Headers('x-organization-id') orgId: string,
+    @CurrentUser('sub') userId: string,
+  ) {
+    const targetOrgId = req.validatedOrgId || orgId;
+    return this.aiService.getConversations(targetOrgId, userId);
+  }
+
+  @Post('conversations')
+  @UseGuards(OrganizationMembershipGuard)
+  @ApiHeader({ name: 'x-organization-id', description: 'ID Doanh nghiệp' })
+  @ApiOperation({ summary: 'Tạo một phiên trò chuyện mới trong Database' })
+  async createConversation(
+    @Req() req: AuthenticatedOrgRequest,
+    @Headers('x-organization-id') orgId: string,
+    @CurrentUser('sub') userId: string,
+    @Body() dto: CreateConversationDto,
+  ) {
+    const targetOrgId = req.validatedOrgId || orgId;
+    return this.aiService.createConversation(targetOrgId, userId, dto?.title);
+  }
+
+  @Get('conversations/:id')
+  @UseGuards(OrganizationMembershipGuard)
+  @ApiHeader({ name: 'x-organization-id', description: 'ID Doanh nghiệp' })
+  @ApiOperation({ summary: 'Lấy chi tiết một cuộc trò chuyện và toàn bộ tin nhắn đã lưu' })
+  async getConversationDetail(
+    @Req() req: AuthenticatedOrgRequest,
+    @Headers('x-organization-id') orgId: string,
+    @CurrentUser('sub') userId: string,
+    @Param('id') conversationId: string,
+  ) {
+    const targetOrgId = req.validatedOrgId || orgId;
+    return this.aiService.getConversationDetail(targetOrgId, userId, conversationId);
+  }
+
+  @Put('conversations/:id/title')
+  @UseGuards(OrganizationMembershipGuard)
+  @ApiHeader({ name: 'x-organization-id', description: 'ID Doanh nghiệp' })
+  @ApiOperation({ summary: 'Đổi tiêu đề một cuộc trò chuyện' })
+  async updateConversationTitle(
+    @Req() req: AuthenticatedOrgRequest,
+    @Headers('x-organization-id') orgId: string,
+    @CurrentUser('sub') userId: string,
+    @Param('id') conversationId: string,
+    @Body() dto: UpdateConversationTitleDto,
+  ) {
+    const targetOrgId = req.validatedOrgId || orgId;
+    return this.aiService.updateConversationTitle(targetOrgId, userId, conversationId, dto.title);
+  }
+
+  @Delete('conversations/:id')
+  @UseGuards(OrganizationMembershipGuard)
+  @ApiHeader({ name: 'x-organization-id', description: 'ID Doanh nghiệp' })
+  @ApiOperation({ summary: 'Xóa một cuộc trò chuyện và toàn bộ tin nhắn của nó' })
+  async deleteConversation(
+    @Req() req: AuthenticatedOrgRequest,
+    @Headers('x-organization-id') orgId: string,
+    @CurrentUser('sub') userId: string,
+    @Param('id') conversationId: string,
+  ) {
+    const targetOrgId = req.validatedOrgId || orgId;
+    return this.aiService.deleteConversation(targetOrgId, userId, conversationId);
   }
 
   @Post('accept-proposal')
