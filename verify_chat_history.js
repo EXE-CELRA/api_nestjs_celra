@@ -1,13 +1,23 @@
 const jwt = require('jsonwebtoken');
+const crypto = require('crypto');
 const { PrismaClient } = require('@prisma/client');
 
 const prisma = new PrismaClient();
 const BASE_URL = 'http://localhost:3000/api/v1';
 const JWT_SECRET = process.env.JWT_SECRET || 'celra_2026';
 
-function generateToken(userId, email, role = 'owner') {
+function computePasswordVersion(passwordHash) {
+  return crypto
+    .createHash('sha256')
+    .update(`celra-pwd-ver:${passwordHash}`)
+    .digest('hex')
+    .slice(0, 16);
+}
+
+function generateToken(userId, email, passwordHash, role = 'owner') {
+  const pwdVer = passwordHash ? computePasswordVersion(passwordHash) : undefined;
   return jwt.sign(
-    { sub: userId, email, role },
+    { sub: userId, email, role, pwdVer },
     JWT_SECRET,
     { expiresIn: '1d' }
   );
@@ -55,7 +65,8 @@ async function runVerification() {
     orgId: 'fe7cde66-4e86-4e91-b0dc-4e897408330a',
     orgName: 'Công Ty CNHH Bếp Việt',
   };
-  const tokenA = generateToken(userA.id, userA.email);
+  const dbUserA = await prisma.user.findUnique({ where: { id: userA.id } });
+  const tokenA = generateToken(userA.id, userA.email, dbUserA?.passwordHash);
 
   const userB = {
     id: '689a1805-4717-46db-b497-f1b3a1750a73',
@@ -63,7 +74,8 @@ async function runVerification() {
     orgId: 'c2388fe9-8213-45be-a96c-278bd319a57f',
     orgName: 'SJC',
   };
-  const tokenB = generateToken(userB.id, userB.email);
+  const dbUserB = await prisma.user.findUnique({ where: { id: userB.id } });
+  const tokenB = generateToken(userB.id, userB.email, dbUserB?.passwordHash);
 
   let passedTests = 0;
   let totalTests = 12;
@@ -192,7 +204,7 @@ async function runVerification() {
   // Test 6: Đăng xuất và đăng nhập lại, kiểm tra lịch sử vẫn còn
   // -------------------------------------------------------------
   console.log('\n▶ TEST 6: Đăng xuất & Đăng nhập lại (New Token) - Kiểm tra lịch sử...');
-  const reauthFreshToken = generateToken(userA.id, userA.email);
+  const reauthFreshToken = generateToken(userA.id, userA.email, dbUserA?.passwordHash);
   const reauthListRes = await request('/ai-assistant/conversations', {
     token: reauthFreshToken,
     orgId: userA.orgId,

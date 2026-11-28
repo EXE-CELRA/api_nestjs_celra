@@ -14,12 +14,20 @@ generator client {
 enum UserRole {
   owner
   staff
+  hr_staff
+  internal_accountant
+  service_accountant
+  expert
   admin
 }
 
 enum WaitingOnRole {
   owner
   staff
+  hr_staff
+  internal_accountant
+  service_accountant
+  expert
   admin
   none
 }
@@ -63,6 +71,7 @@ enum TaskStatus {
   pending_assignee
   in_progress
   waiting_verification
+  need_expert
   completed
   cancelled
 }
@@ -184,6 +193,7 @@ model User {
   notifications        ComplianceNotification[]
   calendarNotes        CalendarNote[]
   tablePreferences     UserTablePreference[]
+  conversations        Conversation[]
 
   @@map("nguoi_dung")
 }
@@ -228,6 +238,7 @@ model Organization {
   checklists         Checklist[]
   notifications      ComplianceNotification[]
   calendarNotes      CalendarNote[]
+  conversations      Conversation[]
   citRevenues        CitRevenue[]
   citExpenses        CitExpense[]
   aiLogs             AiSystem[]
@@ -791,4 +802,39 @@ model OrgLegalUpdateAck {
   @@unique([organizationId, sourceCode, sourceVersion])
   @@index([organizationId, status])
   @@map("xac_nhan_cap_nhat_phap_luat")
+}
+
+// ===================== QUẢN LÝ LỊCH SỬ HỘI THOẠI AI CHATBOT =====================
+
+model Conversation {
+  id             String                @id @default(uuid())
+  userId         String                @map("id_nguoi_dung")
+  organizationId String                @map("id_doanh_nghiep")
+  title          String                @map("tieu_de")
+  status         String                @default("active") @map("trang_thai")
+  createdAt      DateTime              @default(now()) @map("ngay_tao")
+  updatedAt      DateTime              @updatedAt @map("ngay_cap_nhat")
+
+  user           User                  @relation(fields: [userId], references: [id], onDelete: Cascade)
+  organization   Organization          @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  messages       ConversationMessage[]
+
+  @@index([organizationId, userId])
+  @@index([organizationId, updatedAt])
+  @@map("cuoc_tro_chuyen")
+}
+
+model ConversationMessage {
+  id             String       @id @default(uuid())
+  conversationId String       @map("id_cuoc_tro_chuyen")
+  role           String       @map("vai_tro") // "user" | "assistant"
+  content        String       @db.Text @map("noi_dung")
+  metadata       Json?        @default("{}") @map("du_lieu_bo_sung")
+  status         String       @default("completed") @map("trang_thai") // "sending" | "completed" | "failed"
+  createdAt      DateTime     @default(now()) @map("ngay_tao")
+
+  conversation   Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+
+  @@index([conversationId, createdAt])
+  @@map("tin_nhan_cuoc_tro_chuyen")
 }

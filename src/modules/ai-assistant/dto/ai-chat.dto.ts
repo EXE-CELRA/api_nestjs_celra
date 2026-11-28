@@ -1,6 +1,7 @@
 import { IsNotEmpty, IsString, IsOptional, IsArray, ValidateNested, IsIn } from 'class-validator';
 import { Type } from 'class-transformer';
 import { Priority, UserRole } from '@prisma/client';
+import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 
 export class CreateConversationDto {
   @ApiPropertyOptional({ example: 'Hỏi về mức thuế suất TNDN 2026' })
