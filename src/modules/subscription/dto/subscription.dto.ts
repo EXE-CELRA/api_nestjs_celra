@@ -15,6 +15,10 @@ export class SubscribePlanDto {
   paymentMethod?: 'VietQR' | 'Sandbox' | 'BankTransfer' = 'VietQR';
 
   @IsOptional()
+  @IsIn(['MONTHLY', 'YEARLY'])
+  billingCycle?: 'MONTHLY' | 'YEARLY' = 'MONTHLY';
+
+  @IsOptional()
   @IsString()
   note?: string;
 }

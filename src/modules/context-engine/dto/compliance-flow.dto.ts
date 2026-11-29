@@ -14,7 +14,7 @@ export function normalizeUserRole(val: any): UserRole {
   if (!val) return UserRole.owner;
   const s = String(val).toUpperCase();
   if (s === 'BUSINESS_OWNER' || s === 'OWNER') return UserRole.owner;
-  if (s === 'STAFF') return UserRole.staff;
+  if (s === 'STAFF' || s === 'HR_STAFF') return UserRole.hr_staff;
   if (s === 'ADMIN' || s === 'SUPER_ADMIN') return UserRole.admin;
   if (Object.values(UserRole).includes(val)) return val;
   return UserRole.owner;
