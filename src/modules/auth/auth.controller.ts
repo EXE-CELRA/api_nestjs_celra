@@ -21,13 +21,15 @@ import {
 import { Public } from '../../common/decorators/public.decorator';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
+import { RateLimit, RateLimitGuard } from '../../common/guards/rate-limit.guard';
 
 @ApiTags('Authentication & Profile')
 @Controller('auth')
-@UseGuards(JwtAuthGuard)
+@UseGuards(JwtAuthGuard, RateLimitGuard)
 export class AuthController {
   constructor(private readonly authService: AuthService) { }
   @Public()
+  @RateLimit(5, 60)
   @Post('send-otp')
   @ApiOperation({ summary: 'Gửi mã xác thực OTP qua Email' })
   async sendOtp(@Body() dto: SendOtpDto) {
@@ -35,6 +37,7 @@ export class AuthController {
   }
 
   @Public()
+  @RateLimit(5, 60)
   @Post('forgot-password/send-otp')
   @ApiOperation({ summary: 'Gửi mã OTP khôi phục mật khẩu qua Email' })
   async sendForgotPasswordOtp(@Body() dto: ForgotPasswordSendOtpDto) {
@@ -42,6 +45,7 @@ export class AuthController {
   }
 
   @Public()
+  @RateLimit(10, 60)
   @Post('forgot-password/verify-otp')
   @ApiOperation({ summary: 'Xác thực mã OTP khôi phục mật khẩu' })
   async verifyForgotPasswordOtp(@Body() dto: VerifyOtpDto) {
@@ -49,12 +53,14 @@ export class AuthController {
   }
 
   @Public()
+  @RateLimit(5, 60)
   @Post('forgot-password/reset')
   @ApiOperation({ summary: 'Đặt lại mật khẩu mới với mã OTP' })
   async resetPassword(@Body() dto: ResetPasswordDto) {
     return this.authService.resetPassword(dto);
   }
   @Public()
+  @RateLimit(10, 60)
   @Post('register')
   @ApiOperation({ summary: 'Đăng ký tài khoản người dùng mới' })
   async register(@Body() dto: RegisterDto) {
@@ -62,6 +68,7 @@ export class AuthController {
   }
 
   @Public()
+  @RateLimit(15, 60)
   @Post('login')
   @ApiOperation({ summary: 'Đăng nhập hệ thống (Email + Mật khẩu)' })
   async login(@Body() dto: LoginDto) {
@@ -83,6 +90,16 @@ export class AuthController {
     @Body() dto: UpdateProfileDto,
   ) {
     return this.authService.updateProfile(userId, dto);
+  }
+
+  @Post('logout')
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Đăng xuất và thu hồi hiệu lực Access Token hiện tại' })
+  async logout(
+    @CurrentUser('jti') jti?: string,
+    @CurrentUser('exp') exp?: number,
+  ) {
+    return this.authService.logout(jti, exp);
   }
 
   @Patch('change-password')

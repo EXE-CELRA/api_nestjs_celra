@@ -1,4 +1,4 @@
-import { IsString, IsNumber, IsOptional, IsNotEmpty, IsBoolean, IsIn, Min } from 'class-validator';
+import { IsString, IsOptional, IsNotEmpty, IsIn, Min } from 'class-validator';
 import { Type } from 'class-transformer';
 
 export class QueryCitSummaryDto {
@@ -208,7 +208,7 @@ export class SyncCitComplianceChecklistDto {
   year: number;
 
   @IsNotEmpty()
-  quarter: number | string; // 1, 2, 3, 4 ho?c 'ALL'
+  quarter: number | string; // 1, 2, 3, 4 hoặc 'ALL'
 
   @IsOptional()
   @Type(() => Number)

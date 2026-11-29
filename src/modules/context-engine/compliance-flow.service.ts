@@ -3,13 +3,13 @@ import {
   NotFoundException,
   BadRequestException,
   Logger,
+  Optional,
 } from '@nestjs/common';
 import { PrismaService } from '../../database/prisma.service';
-import { WalletService } from '../wallet/wallet.service';
+import { SubscriptionService } from '../subscription/subscription.service';
 import {
   BatchAuditContextDto,
   ConfirmChecklistsDto,
-  ConfirmChecklistItemDto,
 } from './dto/compliance-flow.dto';
 import {
   StatutoryCycleType,
@@ -24,10 +24,9 @@ import {
   TimelineEventType,
 } from '@prisma/client';
 import * as crypto from 'crypto';
-import { CORE_LEGAL_DOC_LINKS, cleanDLPLUrl, matchCoreLegalDocUrl } from '../../common/constants/legal-docs.constant';
+import { CORE_LEGAL_DOC_LINKS, matchCoreLegalDocUrl } from '../../common/constants/legal-docs.constant';
 import {
   calculateComplianceDeadline,
-  getPeriodKey,
 } from '../../common/utils/tax-calendar.util';
 
 export interface AuditFindingResponse {
@@ -67,7 +66,7 @@ export class ComplianceFlowService {
 
   constructor(
     private readonly prisma: PrismaService,
-    private readonly walletService: WalletService,
+    @Optional() private readonly subscriptionService?: SubscriptionService,
   ) {}
 
   /**
@@ -100,9 +99,6 @@ export class ComplianceFlowService {
     if (!org) {
       throw new NotFoundException('Không tìm thấy tổ chức/doanh nghiệp hợp lệ');
     }
-
-    const user = await this.prisma.user.findUnique({ where: { id: userId } });
-    const userName = user ? user.name : 'Chủ doanh nghiệp';
 
     // Lọc danh sách thẻ bối cảnh cần rà soát
     let targetFacts = org.contextFacts;
@@ -144,19 +140,22 @@ export class ComplianceFlowService {
       };
     }
 
-    // Subscription Check: Kiểm tra thời hạn gói thuê bao của doanh nghiệp
-    if (org.subscriptionExpiresAt && new Date(org.subscriptionExpiresAt) < new Date()) {
-      throw new BadRequestException('Gói thuê bao của bạn đã hết hạn. Vui lòng gia hạn gói để thực hiện rà soát bối cảnh.');
+    // Subscription Check: Kiểm tra thời hạn & trừ hạn mức phân tích hồ sơ theo gói thuê bao
+    if (this.subscriptionService) {
+      await this.subscriptionService.consumeDocAnalysisQuota(org.id, targetFacts.length);
+    } else {
+      if (org.subscriptionExpiresAt && new Date(org.subscriptionExpiresAt) < new Date()) {
+        throw new BadRequestException('Gói thuê bao của bạn đã hết hạn. Vui lòng gia hạn gói để thực hiện rà soát bối cảnh.');
+      }
+      await this.prisma.organization.update({
+        where: { id: org.id },
+        data: { docAnalysesUsedThisMonth: { increment: targetFacts.length } },
+      }).catch(() => {});
     }
-    // Ghi nhận lượt phân tích theo gói thuê bao (không trừ Credit lẻ)
-    await this.prisma.organization.update({
-      where: { id: org.id },
-      data: { docAnalysesUsedThisMonth: { increment: targetFacts.length } },
-    }).catch(() => {});
 
     // Đánh giá theo Rule Engine và Bản đồ Luật chính thức đã xác minh
     const verifiedNow = new Date();
-    const evaluationResults = this.evaluateStatutoryObligations(org, targetFacts, verifiedNow);
+    const evaluationResults = this.evaluateStatutoryObligations(org, targetFacts);
 
     // Lưu phiên Audit vào Database
     const audit = await this.prisma.complianceAudit.create({
@@ -378,7 +377,7 @@ export class ComplianceFlowService {
    * Đánh giá các nghĩa vụ Thuế Doanh Nghiệp trọng yếu từ Hồ sơ Doanh nghiệp & ContextFacts
    * Hệ thống tuân thủ định hướng chỉ xử lý rà soát chuyên sâu lĩnh vực Thuế Doanh Nghiệp.
    */
-  private evaluateStatutoryObligations(org: any, facts: any[], verifiedNow: Date) {
+  private evaluateStatutoryObligations(org: any, facts: any[]) {
     const isFnb = (org.industry || '').includes('F&B') || (org.industry || '').includes('ăn uống');
     const isEcom = org.hasOnlineSales || (org.industry || '').includes('ECOMMERCE') || (org.industry || '').includes('bán lẻ');
     const isMonthlyRevenue = org.revenueStatus === 'over_50b';
@@ -432,25 +431,25 @@ export class ComplianceFlowService {
       suggestedPriority: Priority.urgent,
     });
 
-    // 3. RULE-TAX-MB: Lệ phí môn bài hàng năm
+    // 3. RULE-TAX-TNDN-FINAL: Quyết toán thuế TNDN năm (Mẫu 03/TNDN)
     findings.push({
       factId: null,
-      ruleCode: 'RULE-TAX-MB',
-      obligationTitle: 'Kê khai và nộp Lệ phí môn bài hàng năm',
+      ruleCode: 'RULE-TAX-TNDN-FINAL',
+      obligationTitle: 'Quyết toán thuế TNDN năm (Mẫu 03/TNDN) & Bóc tách chi phí loại trừ Mục B4',
       category: 'Kỳ Cả Năm',
       applicableStatus: ApplicableStatus.applicable,
-      actionRequired: 'Nộp tiền lệ phí môn bài vào NSNN chậm nhất ngày 30/01 hàng năm (Miễn năm đầu thành lập).',
-      evidenceRequired: 'Giấy nộp tiền lệ phí môn bài tiểu mục 2862, 2863.',
-      legalBasis: `Khoản 9 Điều 18 Nghị định 126/2020/NĐ-CP & Nghị định 139/2016/NĐ-CP`,
-      legalDocNumber: '139/2016/NĐ-CP',
-      legalArticle: 'Khoản 9 Điều 18 NĐ 126/2020',
-      legalDocUrl: CORE_LEGAL_DOC_LINKS['139/2016'],
+      actionRequired: 'Tổng hợp doanh thu, rà soát điều kiện chi phí được trừ theo Thông tư 96/2015/TT-BTC và nộp tờ khai 03/TNDN chậm nhất ngày 31/03 năm sau.',
+      evidenceRequired: 'Tờ khai quyết toán thuế TNDN Mẫu 03/TNDN, Báo cáo tài chính năm và Bảng kê bóc tách Mục B4.',
+      legalBasis: `Điểm a Khoản 2 Điều 44 Luật Quản lý thuế số 38/2019/QH14 & Điều 4 Thông tư 96/2015/TT-BTC`,
+      legalDocNumber: '38/2019/QH14',
+      legalArticle: 'Điểm a Khoản 2 Điều 44',
+      legalDocUrl: CORE_LEGAL_DOC_LINKS['38/2019'],
       legalValidity: LegalValidity.in_force,
       resultSource: ResultSource.rule_based,
       cycleType: 'ANNUAL' as StatutoryCycleType,
-      calculationMethod: 'Hạn cố định ngày 30/01 hàng năm.',
+      calculationMethod: 'Hạn chậm nhất ngày 31/03 năm tiếp theo.',
       missingDataNotice: null,
-      suggestedPriority: Priority.high,
+      suggestedPriority: Priority.urgent,
     });
 
     // 4. RULE-TAX-FCT-10D: Thuế nhà thầu Ads quốc tế (10 ngày)

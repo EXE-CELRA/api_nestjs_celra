@@ -2,6 +2,7 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { ConfigService } from '@nestjs/config';
 import { AIAssistantService } from './ai-assistant.service';
 import { PrismaService } from '../../database/prisma.service';
+import { ChatFileService } from './chat-file.service';
 
 describe('AIAssistantService Intent & Prompt Conditioning', () => {
   let service: AIAssistantService;
@@ -60,6 +61,54 @@ describe('AIAssistantService Intent & Prompt Conditioning', () => {
       }),
       create: jest.fn().mockResolvedValue({}),
     },
+    conversation: {
+      findMany: jest.fn().mockResolvedValue([]),
+      findUnique: jest.fn().mockResolvedValue({
+        id: 'conv-test-1',
+        organizationId: 'org-test-1',
+        userId: 'user-test-1',
+        title: 'Hội thoại test',
+        status: 'active',
+        messages: [],
+      }),
+      create: jest.fn().mockImplementation((args: any) =>
+        Promise.resolve({
+          id: args.data?.id || 'conv-test-1',
+          organizationId: args.data.organizationId,
+          userId: args.data.userId,
+          title: args.data.title,
+          status: 'active',
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        }),
+      ),
+      update: jest.fn().mockResolvedValue({}),
+      delete: jest.fn().mockResolvedValue({}),
+    },
+    conversationMessage: {
+      findMany: jest.fn().mockResolvedValue([]),
+      create: jest.fn().mockImplementation((args: any) =>
+        Promise.resolve({
+          id: 'msg-test-1',
+          conversationId: args.data.conversationId,
+          role: args.data.role,
+          content: args.data.content,
+          metadata: args.data.metadata,
+          status: args.data.status,
+          createdAt: new Date(),
+        }),
+      ),
+    },
+    membership: {
+      findFirst: jest.fn().mockResolvedValue({ userId: 'user-test-1' }),
+    },
+    user: {
+      findFirst: jest.fn().mockResolvedValue({ id: 'user-test-1' }),
+    },
+  };
+  const mockChatFileService = {
+    processAndStoreFile: jest.fn(),
+    getFilesByContext: jest.fn().mockReturnValue([]),
   };
   const mockConfig = {
     get: jest.fn((key: string, defaultValue?: string) => {
@@ -76,6 +125,7 @@ describe('AIAssistantService Intent & Prompt Conditioning', () => {
         AIAssistantService,
         { provide: PrismaService, useValue: mockPrisma },
         { provide: ConfigService, useValue: mockConfig },
+        { provide: ChatFileService, useValue: mockChatFileService },
       ],
     }).compile();
 

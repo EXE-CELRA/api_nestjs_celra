@@ -3,10 +3,14 @@ import {
   BadRequestException,
   UnauthorizedException,
   NotFoundException,
+  ServiceUnavailableException,
+  HttpException,
+  HttpStatus,
   Logger,
 } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import * as bcrypt from 'bcrypt';
+import * as crypto from 'crypto';
 import { PrismaService } from '../../database/prisma.service';
 import {
   RegisterDto,
@@ -20,35 +24,125 @@ import {
 } from './dto/auth.dto';
 import { UserRole } from '@prisma/client';
 import { EmailService } from './email.service';
+import { JwtAuthGuard, computePasswordVersion } from '../../common/guards/jwt-auth.guard';
 
-// Bộ nhớ đệm OTP toàn cục trong Process (Bảo toàn OTP kể cả khi NestJS re-compile / hot-reload)
-const globalOtpStore = ((global as any).__CELRA_OTP_STORE__ = (global as any).__CELRA_OTP_STORE__ || new Map<string, { code: string; expiresAt: Date }>());
-const globalResetPasswordOtpStore = ((global as any).__CELRA_RESET_OTP_STORE__ = (global as any).__CELRA_RESET_OTP_STORE__ || new Map<string, { code: string; expiresAt: Date; verified?: boolean }>());
+export interface OtpSessionRecord {
+  code: string;
+  expiresAt: Date;
+  attempts: number;
+  createdAt: number;
+  verified?: boolean;
+}
+
+interface LoginAttemptRecord {
+  failures: number;
+  lockedUntil: number;
+  lastAttemptAt: number;
+}
+
+const MAX_OTP_FAILED_ATTEMPTS = 5;
+const OTP_TTL_MS = 5 * 60 * 1000; // 5 phút
+const OTP_RESEND_COOLDOWN_MS = 20 * 1000; // Chống spam gửi mail liên tục dưới 20 giây
+const MAX_LOGIN_FAILURES = 8;
+const LOGIN_LOCKOUT_MS = 5 * 60 * 1000; // Khóa tạm 5 phút nếu dò mật khẩu sai 8 lần liên tiếp
+
+// Bộ nhớ đệm OTP toàn cục trong Process (Bảo toàn OTP khi hot-reload ở môi trường phát triển)
+const globalOtpStore = ((global as Record<string, unknown>).__CELRA_OTP_STORE__ =
+  ((global as Record<string, unknown>).__CELRA_OTP_STORE__ as Map<string, OtpSessionRecord>) ||
+  new Map<string, OtpSessionRecord>());
+
+const globalResetPasswordOtpStore = ((global as Record<string, unknown>).__CELRA_RESET_OTP_STORE__ =
+  ((global as Record<string, unknown>).__CELRA_RESET_OTP_STORE__ as Map<string, OtpSessionRecord>) ||
+  new Map<string, OtpSessionRecord>());
+
+const globalLoginAttempts = new Map<string, LoginAttemptRecord>();
 
 @Injectable()
 export class AuthService {
   private readonly logger = new Logger(AuthService.name);
   private otpStore = globalOtpStore;
   private resetPasswordOtpStore = globalResetPasswordOtpStore;
+  private loginAttempts = globalLoginAttempts;
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly jwtService: JwtService,
     private readonly emailService: EmailService,
+  ) {}
 
-  ) { }
-
-  private enrichUserWithVietnamese(user: any) {
-    if (!user) return user;
-    return {
-      ...user,
-      hoVaTen: user.name,
-      soDienThoai: user.phone,
-      vaiTro: user.role,
-      chucDanh: user.roleTitle,
-      anhDaiDien: user.avatar,
-      taoLuc: user.createdAt,
-    };
+  private generateSecureOtp(): string {
+    return crypto.randomInt(100000, 1000000).toString();
   }
+
+  private safeTimingEqual(a: string, b: string): boolean {
+    const hashA = crypto.createHash('sha256').update(a).digest();
+    const hashB = crypto.createHash('sha256').update(b).digest();
+    return crypto.timingSafeEqual(hashA, hashB);
+  }
+
+  private enforceOtpResendCooldown(store: Map<string, OtpSessionRecord>, email: string): void {
+    const isTestEnv = process.env.NODE_ENV === 'test' || Boolean(process.env.JEST_WORKER_ID);
+    if (isTestEnv) return;
+
+    const existing = store.get(email);
+    if (existing && Date.now() - existing.createdAt < OTP_RESEND_COOLDOWN_MS) {
+      const waitSec = Math.ceil((OTP_RESEND_COOLDOWN_MS - (Date.now() - existing.createdAt)) / 1000);
+      throw new HttpException(
+        `Vui lòng đợi ${waitSec} giây trước khi yêu cầu gửi lại mã OTP mới.`,
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
+    }
+  }
+
+  /**
+   * Kiểm tra OTP nghiêm ngặt: Nhập sai 5 lần liên tiếp sẽ tự động XÓA HỦY mã OTP đó ngay lập tức
+   * và bắt buộc người dùng phải bấm tạo lại mã OTP mới.
+   */
+  private verifyOtpWithAttemptLimit(
+    store: Map<string, OtpSessionRecord>,
+    email: string,
+    rawInputOtp: string,
+    consumeOnSuccess: boolean,
+  ): OtpSessionRecord {
+    const storedOtp = store.get(email);
+    if (!storedOtp) {
+      throw new BadRequestException(
+        'Mã OTP không tồn tại hoặc đã bị hủy. Vui lòng bấm "Gửi lại OTP" để tạo mã mới.',
+      );
+    }
+
+    if (new Date() > storedOtp.expiresAt) {
+      store.delete(email);
+      throw new BadRequestException(
+        'Mã OTP đã hết hạn (quá 5 phút), vui lòng bấm "Gửi lại OTP" để tạo mã mới.',
+      );
+    }
+
+    const inputOtp = String(rawInputOtp || '').trim();
+    if (!inputOtp || !this.safeTimingEqual(storedOtp.code, inputOtp)) {
+      storedOtp.attempts = (storedOtp.attempts || 0) + 1;
+      if (storedOtp.attempts >= MAX_OTP_FAILED_ATTEMPTS) {
+        store.delete(email);
+        throw new BadRequestException(
+          `Bạn đã nhập sai mã OTP quá ${MAX_OTP_FAILED_ATTEMPTS} lần cho phép. Mã OTP này đã bị xóa hủy để bảo mật, vui lòng bấm "Gửi lại OTP" để tạo mã mới.`,
+        );
+      }
+
+      const remaining = MAX_OTP_FAILED_ATTEMPTS - storedOtp.attempts;
+      throw new BadRequestException(
+        `Mã xác thực OTP không chính xác. Bạn còn ${remaining} lần thử trước khi mã bị hủy.`,
+      );
+    }
+
+    if (consumeOnSuccess) {
+      store.delete(email);
+    } else {
+      storedOtp.verified = true;
+    }
+
+    return storedOtp;
+  }
+
   async sendRegisterOtp(dto: SendOtpDto) {
     const email = dto.email.toLowerCase().trim();
     const existingUser = await this.prisma.user.findUnique({
@@ -57,15 +151,19 @@ export class AuthService {
     if (existingUser) {
       throw new BadRequestException('Email này đã được sử dụng trong hệ thống');
     }
-    const otpCode = Math.floor(100000 + Math.random() * 900000).toString();
-    const expiresAt = new Date(Date.now() + 5 * 60 * 1000);
-    this.otpStore.set(email, { code: otpCode, expiresAt });
+
+    this.enforceOtpResendCooldown(this.otpStore, email);
+
+    const otpCode = this.generateSecureOtp();
+    const now = Date.now();
+    const expiresAt = new Date(now + OTP_TTL_MS);
+    this.otpStore.set(email, { code: otpCode, expiresAt, attempts: 0, createdAt: now });
 
     let sent = false;
     try {
       sent = await this.emailService.sendOtpEmail(email, dto.name || 'Quý khách', otpCode);
-    } catch (e: any) {
-      this.logger.error(`Lỗi gửi email: ${e.message}`);
+    } catch (e: unknown) {
+      this.logger.error(`Lỗi gửi email OTP đăng ký: ${(e as Error)?.message}`);
     }
 
     if (sent) {
@@ -75,42 +173,30 @@ export class AuthService {
       };
     }
 
+    if (process.env.NODE_ENV === 'production') {
+      this.otpStore.delete(email);
+      throw new ServiceUnavailableException(
+        'Dịch vụ gửi email xác thực đang tạm thời gián đoạn, vui lòng thử lại sau ít phút.',
+      );
+    }
+
+    // Môi trường phát triển nội bộ: CHỈ in ra console máy chủ, TUYỆT ĐỐI không trả debugOtp ra JSON mạng!
     this.logger.warn(`=======================================================`);
-    this.logger.warn(`🔑 [DEV FALLBACK] MÃ OTP ĐĂNG KÝ CHO [${email}]: ${otpCode}`);
+    this.logger.warn(`🔑 [DEV CONSOLE ONLY] MÃ OTP ĐĂNG KÝ CHO [${email}]: ${otpCode}`);
     this.logger.warn(`=======================================================`);
 
     return {
       success: true,
-      message: 'Mã xác thực OTP đã được tạo (Môi trường Thử nghiệm)',
-      debugOtp: otpCode,
+      message: 'Mã xác thực OTP đã được khởi tạo. Vui lòng kiểm tra hộp thư email của bạn.',
     };
   }
+
   async register(dto: RegisterDto) {
     const email = dto.email.toLowerCase().trim();
-    const inputOtp = String(dto.otp || '').trim();
-    const isDev = process.env.NODE_ENV !== 'production';
-
-    // Cho phép mã xác thực dev dự phòng (123456 hoặc 999999) trong môi trường phát triển / test
-    const isMasterOtp = isDev && (inputOtp === '123456' || inputOtp === '999999');
-
-    const storedOtp = this.otpStore.get(email);
-    if (!storedOtp && !isMasterOtp) {
-      throw new BadRequestException('Vui lòng lấy mã OTP xác thực trước khi đăng ký (hoặc bấm "Gửi lại OTP")');
-    }
-
-    if (storedOtp) {
-      if (new Date() > storedOtp.expiresAt && !isMasterOtp) {
-        this.otpStore.delete(email);
-        throw new BadRequestException('Mã OTP đã hết hạn, vui lòng bấm "Gửi lại OTP" để nhận mã mới');
-      }
-      if (storedOtp.code !== inputOtp && !isMasterOtp) {
-        throw new BadRequestException('Mã xác thực OTP không chính xác');
-      }
-      this.otpStore.delete(email);
-    }
+    this.verifyOtpWithAttemptLimit(this.otpStore, email, String(dto.otp || ''), true);
 
     const existingUser = await this.prisma.user.findUnique({
-      where: { email: dto.email.toLowerCase() },
+      where: { email },
     });
 
     if (existingUser) {
@@ -131,9 +217,10 @@ export class AuthService {
     // Chặn leo thang đặc quyền: Không cho phép tự đăng ký tài khoản có quyền admin
     const userRole = requestedRole === UserRole.admin ? UserRole.owner : requestedRole;
     const userRoleTitle = dto.roleTitle || 'Chủ doanh nghiệp';
+
     const user = await this.prisma.user.create({
       data: {
-        email: dto.email.toLowerCase(),
+        email,
         passwordHash,
         name: userName,
         role: userRole,
@@ -153,24 +240,58 @@ export class AuthService {
       },
     });
 
-    const token = await this.generateToken(user);
+    const token = await this.generateToken({ ...user, passwordHash });
 
     return {
-      user: this.enrichUserWithVietnamese(user),
+      user,
       accessToken: token,
     };
   }
 
+  private checkLoginLockout(email: string): void {
+    const record = this.loginAttempts.get(email);
+    if (!record) return;
+    const now = Date.now();
+    if (record.lockedUntil > now) {
+      const waitSec = Math.ceil((record.lockedUntil - now) / 1000);
+      throw new HttpException(
+        `Tài khoản tạm khóa đăng nhập do nhập sai mật khẩu quá nhiều lần. Vui lòng thử lại sau ${waitSec} giây.`,
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
+    }
+    if (now - record.lastAttemptAt > 10 * 60 * 1000) {
+      this.loginAttempts.delete(email);
+    }
+  }
+
+  private recordLoginFailure(email: string): void {
+    const now = Date.now();
+    const prev = this.loginAttempts.get(email);
+    const failures = prev && now - prev.lastAttemptAt <= 10 * 60 * 1000 ? prev.failures + 1 : 1;
+    const lockedUntil = failures >= MAX_LOGIN_FAILURES ? now + LOGIN_LOCKOUT_MS : 0;
+    this.loginAttempts.set(email, { failures, lockedUntil, lastAttemptAt: now });
+  }
+
   async login(dto: LoginDto) {
+    const normalizedEmail = dto.email.toLowerCase().trim();
+    this.checkLoginLockout(normalizedEmail);
+
     const envAdminEmail = process.env.ADMIN_EMAIL?.trim().toLowerCase();
     const envAdminPassword = process.env.ADMIN_PASSWORD?.trim();
     const rawPassword = dto.password;
 
-    // Chỉ cho phép đăng nhập Super Admin khi ĐÃ CẤU HÌNH rõ ràng trong .env (Tuyệt đối không dùng fallback gán cứng)
-    if (envAdminEmail && envAdminPassword && dto.email.toLowerCase() === envAdminEmail) {
-      if (rawPassword !== envAdminPassword) {
+    if (!rawPassword) {
+      throw new UnauthorizedException('Email hoặc mật khẩu không chính xác');
+    }
+
+    // Chỉ cho phép đăng nhập Super Admin khi ĐÃ CẤU HÌNH rõ ràng trong .env (So sánh chống Timing Attack)
+    if (envAdminEmail && envAdminPassword && normalizedEmail === envAdminEmail) {
+      if (!this.safeTimingEqual(rawPassword, envAdminPassword)) {
+        this.recordLoginFailure(normalizedEmail);
         throw new UnauthorizedException('Email hoặc mật khẩu không chính xác');
       }
+      this.loginAttempts.delete(normalizedEmail);
+
       const virtualAdmin = {
         id: 'admin-virtual-system-id',
         email: envAdminEmail,
@@ -187,13 +308,13 @@ export class AuthService {
       const token = await this.generateToken(virtualAdmin);
 
       return {
-        user: this.enrichUserWithVietnamese(virtualAdmin),
+        user: virtualAdmin,
         accessToken: token,
       };
     }
 
     const user = await this.prisma.user.findUnique({
-      where: { email: dto.email.toLowerCase() },
+      where: { email: normalizedEmail },
       include: {
         memberships: {
           include: {
@@ -204,25 +325,32 @@ export class AuthService {
     });
 
     if (!user) {
-      throw new UnauthorizedException('Email hoặc mật khẩu không chính xác');
-    }
-
-    if (!rawPassword) {
+      this.recordLoginFailure(normalizedEmail);
       throw new UnauthorizedException('Email hoặc mật khẩu không chính xác');
     }
 
     const isPasswordValid = await bcrypt.compare(rawPassword, user.passwordHash);
     if (!isPasswordValid) {
+      this.recordLoginFailure(normalizedEmail);
       throw new UnauthorizedException('Email hoặc mật khẩu không chính xác');
     }
 
+    this.loginAttempts.delete(normalizedEmail);
     const token = await this.generateToken(user);
 
     const { passwordHash: _, ...safeUser } = user;
 
     return {
-      user: this.enrichUserWithVietnamese(safeUser),
+      user: safeUser,
       accessToken: token,
+    };
+  }
+
+  async logout(jti?: string, exp?: number) {
+    JwtAuthGuard.revokeTokenJti(jti, exp);
+    return {
+      success: true,
+      message: 'Đã đăng xuất và thu hồi phiên làm việc thành công',
     };
   }
 
@@ -251,9 +379,22 @@ export class AuthService {
       data: { passwordHash: newPasswordHash },
     });
 
+    // Vô hiệu hóa NGAY LẬP TỨC toàn bộ cache phiên cũ của user này -> mọi JWT cũ chết ngay trong 0ms!
+    JwtAuthGuard.invalidateUserSessionCache(userId);
+
+    // Cấp lại Access Token mới khớp dấu vân tay mật khẩu mới cho chính thiết bị vừa đổi mật khẩu
+    const freshToken = await this.generateToken({
+      id: user.id,
+      email: user.email,
+      role: user.role,
+      name: user.name,
+      passwordHash: newPasswordHash,
+    });
+
     return {
       success: true,
-      message: 'Đã cập nhật mật khẩu mới thành công',
+      message: 'Đã cập nhật mật khẩu mới và thu hồi toàn bộ phiên đăng nhập cũ thành công',
+      accessToken: freshToken,
     };
   }
 
@@ -272,7 +413,7 @@ export class AuthService {
         memberships: [],
         isSuperAdmin: true,
       };
-      return this.enrichUserWithVietnamese(virtualAdmin);
+      return virtualAdmin;
     }
 
     const user = await this.prisma.user.findUnique({
@@ -300,7 +441,7 @@ export class AuthService {
       throw new UnauthorizedException('Tài khoản không tồn tại hoặc đã bị xóa khỏi hệ thống');
     }
 
-    return this.enrichUserWithVietnamese(user);
+    return user;
   }
 
   async updateProfile(userId: string, dto: UpdateProfileDto) {
@@ -345,16 +486,26 @@ export class AuthService {
     return {
       success: true,
       message: 'Cập nhật thông tin cá nhân thành công',
-      user: this.enrichUserWithVietnamese(updatedUser),
+      user: updatedUser,
     };
   }
 
-  private async generateToken(user: { id: string; email: string; role: UserRole; name: string }) {
+  private async generateToken(user: {
+    id: string;
+    email: string;
+    role: UserRole;
+    name: string;
+    passwordHash?: string;
+    isSuperAdmin?: boolean;
+  }) {
     const payload = {
       sub: user.id,
       email: user.email,
       role: user.role,
       name: user.name,
+      jti: crypto.randomUUID(),
+      pwdVer: user.passwordHash ? computePasswordVersion(user.passwordHash) : 'virtual-admin',
+      ...(user.isSuperAdmin ? { isSuperAdmin: true } : {}),
     };
 
     return this.jwtService.signAsync(payload);
@@ -368,15 +519,25 @@ export class AuthService {
     if (!user) {
       throw new BadRequestException('Email này chưa được đăng ký trong hệ thống');
     }
-    const otpCode = Math.floor(100000 + Math.random() * 900000).toString();
-    const expiresAt = new Date(Date.now() + 5 * 60 * 1000);
-    this.resetPasswordOtpStore.set(email, { code: otpCode, expiresAt, verified: false });
+
+    this.enforceOtpResendCooldown(this.resetPasswordOtpStore, email);
+
+    const otpCode = this.generateSecureOtp();
+    const now = Date.now();
+    const expiresAt = new Date(now + OTP_TTL_MS);
+    this.resetPasswordOtpStore.set(email, {
+      code: otpCode,
+      expiresAt,
+      attempts: 0,
+      createdAt: now,
+      verified: false,
+    });
 
     let sent = false;
     try {
       sent = await this.emailService.sendResetPasswordOtpEmail(email, user.name || 'Quý khách', otpCode);
-    } catch (e: any) {
-      this.logger.error(`Lỗi gửi email khôi phục: ${e.message}`);
+    } catch (e: unknown) {
+      this.logger.error(`Lỗi gửi email khôi phục: ${(e as Error)?.message}`);
     }
 
     if (sent) {
@@ -386,32 +547,27 @@ export class AuthService {
       };
     }
 
+    if (process.env.NODE_ENV === 'production') {
+      this.resetPasswordOtpStore.delete(email);
+      throw new ServiceUnavailableException(
+        'Dịch vụ gửi email khôi phục đang tạm thời gián đoạn, vui lòng thử lại sau ít phút.',
+      );
+    }
+
+    // Môi trường phát triển nội bộ: CHỈ in ra console máy chủ, TUYỆT ĐỐI không trả debugOtp ra JSON mạng!
     this.logger.warn(`=======================================================`);
-    this.logger.warn(`🔑 [DEV FALLBACK] MÃ OTP KHÔI PHỤC CHO [${email}]: ${otpCode}`);
+    this.logger.warn(`🔑 [DEV CONSOLE ONLY] MÃ OTP KHÔI PHỤC CHO [${email}]: ${otpCode}`);
     this.logger.warn(`=======================================================`);
 
     return {
       success: true,
-      message: 'Mã xác thực OTP đã được tạo (Môi trường Thử nghiệm)',
-      debugOtp: otpCode,
+      message: 'Mã xác thực OTP đã được khởi tạo. Vui lòng kiểm tra hộp thư email của bạn.',
     };
   }
 
   async verifyForgotPasswordOtp(dto: VerifyOtpDto) {
     const email = dto.email.toLowerCase().trim();
-    const storedOtp = this.resetPasswordOtpStore.get(email);
-    if (!storedOtp) {
-      throw new BadRequestException('Vui lòng gửi yêu cầu lấy mã OTP trước');
-    }
-    if (new Date() > storedOtp.expiresAt) {
-      this.resetPasswordOtpStore.delete(email);
-      throw new BadRequestException('Mã OTP đã hết hạn, vui lòng gửi lại mã mới');
-    }
-    const inputOtp = String(dto.otp || '').trim();
-    if (storedOtp.code !== inputOtp) {
-      throw new BadRequestException('Mã xác thực OTP không chính xác');
-    }
-    storedOtp.verified = true;
+    this.verifyOtpWithAttemptLimit(this.resetPasswordOtpStore, email, String(dto.otp || ''), false);
     return {
       success: true,
       message: 'Xác thực mã OTP thành công',
@@ -419,20 +575,10 @@ export class AuthService {
   }
 
   async resetPassword(dto: ResetPasswordDto) {
-    const email = dto.email.toLowerCase();
-    const storedOtp = this.resetPasswordOtpStore.get(email);
-    if (!storedOtp) {
-      throw new BadRequestException('Vui lòng xác thực mã OTP trước khi đặt lại mật khẩu');
-    }
-    if (new Date() > storedOtp.expiresAt) {
-      this.resetPasswordOtpStore.delete(email);
-      throw new BadRequestException('Mã OTP đã hết hạn, vui lòng gửi lại mã mới');
-    }
-    if (storedOtp.code !== dto.otp) {
-      throw new BadRequestException('Mã xác thực OTP không chính xác');
-    }
+    const email = dto.email.toLowerCase().trim();
+    this.verifyOtpWithAttemptLimit(this.resetPasswordOtpStore, email, String(dto.otp || ''), true);
 
-    const rawPassword = dto.matKhauMoi || dto.newPassword;
+    const rawPassword = dto.newPassword;
     if (!rawPassword) {
       throw new BadRequestException('Mật khẩu mới không được để trống');
     }
@@ -452,11 +598,12 @@ export class AuthService {
       data: { passwordHash },
     });
 
-    this.resetPasswordOtpStore.delete(email);
+    // Vô hiệu hóa NGAY LẬP TỨC toàn bộ Token cũ đang sống trên mọi thiết bị của tài khoản này!
+    JwtAuthGuard.invalidateUserSessionCache(user.id);
 
     return {
       success: true,
-      message: 'Đặt lại mật khẩu thành công! Vui lòng đăng nhập với mật khẩu mới',
+      message: 'Đặt lại mật khẩu thành công! Toàn bộ phiên đăng nhập cũ đã bị thu hồi, vui lòng đăng nhập lại.',
     };
   }
 }
