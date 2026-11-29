@@ -21,6 +21,10 @@ export class CreateDepartmentDto {
 export class UpdateDepartmentDto {
   @IsOptional()
   @IsString()
+  code?: string;
+
+  @IsOptional()
+  @IsString()
   name?: string;
 
   @IsOptional()

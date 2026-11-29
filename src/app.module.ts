@@ -24,6 +24,8 @@ import { CitLedgerModule } from './modules/cit-ledger/cit-ledger.module';
 import { HealthModule } from './modules/health/health.module';
 import { SubscriptionModule } from './modules/subscription/subscription.module';
 import { TablePreferenceModule } from './modules/table-preference/table-preference.module';
+import { MasterCatalogModule } from './modules/master-catalog/master-catalog.module';
+import { OrganizationRoleModule } from './modules/organization-role/organization-role.module';
 import { AppService } from './app.service';
 
 @Module({
@@ -55,6 +57,8 @@ import { AppService } from './app.service';
     CitLedgerModule,
     SubscriptionModule,
     TablePreferenceModule,
+    MasterCatalogModule,
+    OrganizationRoleModule,
     HealthModule,
   ],
   controllers: [],

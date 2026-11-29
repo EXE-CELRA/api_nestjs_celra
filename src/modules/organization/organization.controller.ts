@@ -13,10 +13,10 @@ import { OrganizationService } from './organization.service';
 import { CreateOrganizationDto, UpdateOrganizationDto } from './dto/organization.dto';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { OrganizationMembershipGuard } from '../../common/guards/organization-membership.guard';
-import { RolesGuard } from '../../common/guards/roles.guard';
 import { CurrentUser, ValidatedOrgId } from '../../common/decorators/current-user.decorator';
-import { Roles } from '../../common/decorators/roles.decorator';
 import { UserRole } from '@prisma/client';
+import { PermissionGuard } from '../organization-role/permission.guard';
+import { RequirePermission } from '../organization-role/require-permission.decorator';
 
 @ApiTags('Organizations / Workspaces')
 @Controller('organizations')
@@ -51,7 +51,13 @@ export class OrganizationController {
   }
 
   @Get(':orgId')
-  @UseGuards(OrganizationMembershipGuard)
+  @UseGuards(OrganizationMembershipGuard, PermissionGuard)
+  @RequirePermission({
+    code: 'organization.view',
+    moduleCode: 'organization',
+    name: 'Xem thông tin doanh nghiệp & phòng ban',
+    action: 'view',
+  })
   @ApiOperation({ summary: 'Lấy chi tiết thông tin Doanh nghiệp theo ID (Chỉ thành viên hợp lệ)' })
   async getOne(
     @Param('orgId') _orgIdParam: string,
@@ -61,8 +67,13 @@ export class OrganizationController {
   }
 
   @Patch(':orgId')
-  @UseGuards(OrganizationMembershipGuard, RolesGuard)
-  @Roles(UserRole.owner)
+  @UseGuards(OrganizationMembershipGuard, PermissionGuard)
+  @RequirePermission({
+    code: 'organization.update',
+    moduleCode: 'organization',
+    name: 'Cập nhật hồ sơ doanh nghiệp',
+    action: 'update',
+  })
   @ApiOperation({ summary: 'Cập nhật thông tin Doanh nghiệp (Chỉ Chủ doanh nghiệp)' })
   async update(
     @Param('orgId') _orgIdParam: string,

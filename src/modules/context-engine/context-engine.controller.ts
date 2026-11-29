@@ -15,10 +15,12 @@ import { BatchAuditContextDto, ConfirmChecklistsDto } from './dto/compliance-flo
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { OrganizationMembershipGuard } from '../../common/guards/organization-membership.guard';
 import { CurrentUser, ValidatedOrgId } from '../../common/decorators/current-user.decorator';
+import { PermissionGuard } from '../organization-role/permission.guard';
+import { RequirePermission } from '../organization-role/require-permission.decorator';
 
 @ApiTags('Context Engine (9 Nhóm Dữ kiện Bối cảnh & Rà soát Pháp luật)')
 @Controller('context-facts')
-@UseGuards(JwtAuthGuard, OrganizationMembershipGuard)
+@UseGuards(JwtAuthGuard, OrganizationMembershipGuard, PermissionGuard)
 @ApiBearerAuth()
 export class ContextEngineController {
   constructor(
@@ -27,6 +29,12 @@ export class ContextEngineController {
   ) {}
 
   @Post()
+  @RequirePermission({
+    code: 'context_engine.update',
+    moduleCode: 'context_engine',
+    name: 'Cập nhật & xác nhận dữ kiện bối cảnh',
+    action: 'update',
+  })
   @ApiHeader({ name: 'x-organization-id', description: 'ID Doanh nghiệp' })
   @ApiOperation({ summary: 'Tạo dữ kiện bối cảnh mới' })
   async create(
@@ -38,6 +46,12 @@ export class ContextEngineController {
   }
 
   @Get()
+  @RequirePermission({
+    code: 'context_engine.view',
+    moduleCode: 'context_engine',
+    name: 'Xem hồ sơ & ma trận bối cảnh doanh nghiệp',
+    action: 'view',
+  })
   @ApiHeader({ name: 'x-organization-id', description: 'ID Doanh nghiệp' })
   @ApiOperation({ summary: 'Lấy toàn bộ ma trận dữ kiện 9 nhóm bối cảnh của Doanh nghiệp' })
   async findAll(
@@ -48,6 +62,12 @@ export class ContextEngineController {
   }
 
   @Post('batch-audit')
+  @RequirePermission({
+    code: 'context_engine.audit',
+    moduleCode: 'context_engine',
+    name: 'Chạy rà soát tuân thủ & sinh checklist',
+    action: 'manage',
+  })
   @ApiHeader({ name: 'x-organization-id', description: 'ID Doanh nghiệp' })
   @ApiOperation({ summary: 'Rà soát tuân thủ toàn diện theo ma trận bối cảnh (Tích hợp Cache Fingerprint 0 token/0 phí)' })
   async batchAudit(
@@ -59,6 +79,12 @@ export class ContextEngineController {
   }
 
   @Post('confirm-checklists')
+  @RequirePermission({
+    code: 'context_engine.audit',
+    moduleCode: 'context_engine',
+    name: 'Chạy rà soát tuân thủ & sinh checklist',
+    action: 'manage',
+  })
   @ApiHeader({ name: 'x-organization-id', description: 'ID Doanh nghiệp' })
   @ApiOperation({ summary: 'Xác nhận tạo Checklist và Tác vụ chính thức (Chống trùng lặp tuyệt đối)' })
   async confirmChecklists(
@@ -70,6 +96,12 @@ export class ContextEngineController {
   }
 
   @Get('legal-updates/pending')
+  @RequirePermission({
+    code: 'context_engine.view',
+    moduleCode: 'context_engine',
+    name: 'Xem hồ sơ & ma trận bối cảnh doanh nghiệp',
+    action: 'view',
+  })
   @ApiHeader({ name: 'x-organization-id', description: 'ID Doanh nghiệp' })
   @ApiOperation({ summary: 'Lấy danh sách văn bản/quy định pháp luật mới cập nhật chờ doanh nghiệp xác nhận' })
   async getPendingLegalUpdates(@ValidatedOrgId() orgId: string) {
@@ -77,6 +109,12 @@ export class ContextEngineController {
   }
 
   @Post('legal-updates/acknowledge')
+  @RequirePermission({
+    code: 'context_engine.update',
+    moduleCode: 'context_engine',
+    name: 'Cập nhật & xác nhận dữ kiện bối cảnh',
+    action: 'update',
+  })
   @ApiHeader({ name: 'x-organization-id', description: 'ID Doanh nghiệp' })
   @ApiOperation({ summary: 'Lưu xác nhận hoặc tạm hoãn cập nhật pháp luật mới vào DB' })
   async acknowledgeLegalUpdate(
@@ -88,6 +126,12 @@ export class ContextEngineController {
   }
 
   @Get(':id')
+  @RequirePermission({
+    code: 'context_engine.view',
+    moduleCode: 'context_engine',
+    name: 'Xem hồ sơ & ma trận bối cảnh doanh nghiệp',
+    action: 'view',
+  })
   @ApiHeader({ name: 'x-organization-id', description: 'ID Doanh nghiệp' })
   @ApiOperation({ summary: 'Lấy chi tiết dữ kiện kèm toàn bộ lịch sử thay đổi' })
   async findOne(
@@ -98,6 +142,12 @@ export class ContextEngineController {
   }
 
   @Patch(':id')
+  @RequirePermission({
+    code: 'context_engine.update',
+    moduleCode: 'context_engine',
+    name: 'Cập nhật & xác nhận dữ kiện bối cảnh',
+    action: 'update',
+  })
   @ApiHeader({ name: 'x-organization-id', description: 'ID Doanh nghiệp' })
   @ApiOperation({ summary: 'Cập nhật giá trị dữ kiện (tự động ghi log lịch sử thay đổi)' })
   async update(
@@ -110,6 +160,12 @@ export class ContextEngineController {
   }
 
   @Post(':id/confirm')
+  @RequirePermission({
+    code: 'context_engine.update',
+    moduleCode: 'context_engine',
+    name: 'Cập nhật & xác nhận dữ kiện bối cảnh',
+    action: 'update',
+  })
   @ApiHeader({ name: 'x-organization-id', description: 'ID Doanh nghiệp' })
   @ApiOperation({ summary: 'Xác nhận đối soát dữ kiện (Confirmed)' })
   async confirm(
@@ -121,6 +177,12 @@ export class ContextEngineController {
   }
 
   @Post(':id/compliance-audit')
+  @RequirePermission({
+    code: 'context_engine.audit',
+    moduleCode: 'context_engine',
+    name: 'Chạy rà soát tuân thủ & sinh checklist',
+    action: 'manage',
+  })
   @ApiHeader({ name: 'x-organization-id', description: 'ID Doanh nghiệp' })
   @ApiOperation({ summary: 'Rà soát tuân thủ đơn lẻ thẻ bối cảnh' })
   async auditCompliance(
@@ -132,6 +194,12 @@ export class ContextEngineController {
   }
 
   @Post(':id/generate-checklists')
+  @RequirePermission({
+    code: 'context_engine.audit',
+    moduleCode: 'context_engine',
+    name: 'Chạy rà soát tuân thủ & sinh checklist',
+    action: 'manage',
+  })
   @ApiHeader({ name: 'x-organization-id', description: 'ID Doanh nghiệp' })
   @ApiOperation({ summary: 'Tạo Checklist & Tasks chính thức sau khi rà soát tuân thủ' })
   async generateChecklists(

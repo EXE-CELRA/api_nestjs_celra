@@ -27,6 +27,8 @@ import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { OrganizationMembershipGuard } from '../../common/guards/organization-membership.guard';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { Public } from '../../common/decorators/public.decorator';
+import { PermissionGuard } from '../organization-role/permission.guard';
+import { RequirePermission } from '../organization-role/require-permission.decorator';
 
 interface AuthenticatedOrgRequest extends Request {
   validatedOrgId?: string;
@@ -39,7 +41,13 @@ export class AIAssistantController {
   constructor(private readonly aiService: AIAssistantService) {}
 
   @Post('upload-file')
-  @UseGuards(OrganizationMembershipGuard)
+  @UseGuards(OrganizationMembershipGuard, PermissionGuard)
+  @RequirePermission({
+    code: 'ai_assistant.chat',
+    moduleCode: 'ai_assistant',
+    name: 'Sử dụng Trợ lý AI Thuế & quản lý hội thoại',
+    action: 'manage',
+  })
   @ApiHeader({ name: 'x-organization-id', description: 'ID Doanh nghiệp' })
   @ApiConsumes('multipart/form-data')
   @ApiOperation({ summary: 'Tải lên tệp tài liệu trong khung chat AI để đọc, trích xuất và hỏi đáp' })
@@ -60,7 +68,13 @@ export class AIAssistantController {
   }
 
   @Post('chat')
-  @UseGuards(OrganizationMembershipGuard)
+  @UseGuards(OrganizationMembershipGuard, PermissionGuard)
+  @RequirePermission({
+    code: 'ai_assistant.chat',
+    moduleCode: 'ai_assistant',
+    name: 'Sử dụng Trợ lý AI Thuế & quản lý hội thoại',
+    action: 'manage',
+  })
   @ApiHeader({ name: 'x-organization-id', description: 'ID Doanh nghiệp' })
   @ApiOperation({ summary: 'Gửi câu hỏi tuân thủ đến Trợ lý AI (kèm nạp bối cảnh Context Facts và tự động lưu Database)' })
   async chat(
@@ -74,7 +88,13 @@ export class AIAssistantController {
   }
 
   @Get('conversations')
-  @UseGuards(OrganizationMembershipGuard)
+  @UseGuards(OrganizationMembershipGuard, PermissionGuard)
+  @RequirePermission({
+    code: 'ai_assistant.chat',
+    moduleCode: 'ai_assistant',
+    name: 'Sử dụng Trợ lý AI Thuế & quản lý hội thoại',
+    action: 'manage',
+  })
   @ApiHeader({ name: 'x-organization-id', description: 'ID Doanh nghiệp' })
   @ApiOperation({ summary: 'Lấy danh sách các cuộc trò chuyện đã lưu của người dùng theo doanh nghiệp' })
   async getConversations(
@@ -87,7 +107,13 @@ export class AIAssistantController {
   }
 
   @Post('conversations')
-  @UseGuards(OrganizationMembershipGuard)
+  @UseGuards(OrganizationMembershipGuard, PermissionGuard)
+  @RequirePermission({
+    code: 'ai_assistant.chat',
+    moduleCode: 'ai_assistant',
+    name: 'Sử dụng Trợ lý AI Thuế & quản lý hội thoại',
+    action: 'manage',
+  })
   @ApiHeader({ name: 'x-organization-id', description: 'ID Doanh nghiệp' })
   @ApiOperation({ summary: 'Tạo một phiên trò chuyện mới trong Database' })
   async createConversation(
@@ -101,7 +127,13 @@ export class AIAssistantController {
   }
 
   @Get('conversations/:id')
-  @UseGuards(OrganizationMembershipGuard)
+  @UseGuards(OrganizationMembershipGuard, PermissionGuard)
+  @RequirePermission({
+    code: 'ai_assistant.chat',
+    moduleCode: 'ai_assistant',
+    name: 'Sử dụng Trợ lý AI Thuế & quản lý hội thoại',
+    action: 'manage',
+  })
   @ApiHeader({ name: 'x-organization-id', description: 'ID Doanh nghiệp' })
   @ApiOperation({ summary: 'Lấy chi tiết một cuộc trò chuyện và toàn bộ tin nhắn đã lưu' })
   async getConversationDetail(
@@ -115,7 +147,13 @@ export class AIAssistantController {
   }
 
   @Put('conversations/:id/title')
-  @UseGuards(OrganizationMembershipGuard)
+  @UseGuards(OrganizationMembershipGuard, PermissionGuard)
+  @RequirePermission({
+    code: 'ai_assistant.chat',
+    moduleCode: 'ai_assistant',
+    name: 'Sử dụng Trợ lý AI Thuế & quản lý hội thoại',
+    action: 'manage',
+  })
   @ApiHeader({ name: 'x-organization-id', description: 'ID Doanh nghiệp' })
   @ApiOperation({ summary: 'Đổi tiêu đề một cuộc trò chuyện' })
   async updateConversationTitle(
@@ -130,7 +168,13 @@ export class AIAssistantController {
   }
 
   @Delete('conversations/:id')
-  @UseGuards(OrganizationMembershipGuard)
+  @UseGuards(OrganizationMembershipGuard, PermissionGuard)
+  @RequirePermission({
+    code: 'ai_assistant.chat',
+    moduleCode: 'ai_assistant',
+    name: 'Sử dụng Trợ lý AI Thuế & quản lý hội thoại',
+    action: 'manage',
+  })
   @ApiHeader({ name: 'x-organization-id', description: 'ID Doanh nghiệp' })
   @ApiOperation({ summary: 'Xóa một cuộc trò chuyện và toàn bộ tin nhắn của nó' })
   async deleteConversation(
@@ -144,7 +188,13 @@ export class AIAssistantController {
   }
 
   @Post('accept-proposal')
-  @UseGuards(OrganizationMembershipGuard)
+  @UseGuards(OrganizationMembershipGuard, PermissionGuard)
+  @RequirePermission({
+    code: 'ai_assistant.chat',
+    moduleCode: 'ai_assistant',
+    name: 'Sử dụng Trợ lý AI Thuế & quản lý hội thoại',
+    action: 'manage',
+  })
   @ApiHeader({ name: 'x-organization-id', description: 'ID Doanh nghiệp' })
   @ApiOperation({ summary: 'Chấp nhận đề xuất của AI để tự động tạo Checklist và Task vào DB' })
   async acceptProposal(

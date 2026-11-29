@@ -22,7 +22,7 @@ import {
   VerifyOtpDto,
   ResetPasswordDto,
 } from './dto/auth.dto';
-import { UserRole } from '@prisma/client';
+import { MembershipStatus, UserRole } from '@prisma/client';
 import { EmailService } from './email.service';
 import { JwtAuthGuard, computePasswordVersion } from '../../common/guards/jwt-auth.guard';
 
@@ -236,6 +236,7 @@ export class AuthService {
         avatar: true,
         phone: true,
         isTwoFactorEnabled: true,
+        mustChangePassword: true,
         createdAt: true,
       },
     });
@@ -336,12 +337,26 @@ export class AuthService {
     }
 
     this.loginAttempts.delete(normalizedEmail);
+
+    const activeMemberships = user.memberships.filter(
+      (m) => m.status === MembershipStatus.active,
+    );
+    if (user.memberships.length > 0 && activeMemberships.length === 0) {
+      throw new UnauthorizedException(
+        'Tài khoản của bạn trong doanh nghiệp hiện đang bị khóa. Vui lòng liên hệ Chủ doanh nghiệp.',
+      );
+    }
+
     const token = await this.generateToken(user);
 
-    const { passwordHash: _, ...safeUser } = user;
+    const { passwordHash: _, memberships: _allMems, ...safeUser } = user;
 
     return {
-      user: safeUser,
+      user: {
+        ...safeUser,
+        memberships: activeMemberships,
+      },
+      memberships: activeMemberships,
       accessToken: token,
     };
   }
@@ -376,7 +391,10 @@ export class AuthService {
 
     await this.prisma.user.update({
       where: { id: userId },
-      data: { passwordHash: newPasswordHash },
+      data: {
+        passwordHash: newPasswordHash,
+        mustChangePassword: false,
+      },
     });
 
     // Vô hiệu hóa NGAY LẬP TỨC toàn bộ cache phiên cũ của user này -> mọi JWT cũ chết ngay trong 0ms!
@@ -395,6 +413,7 @@ export class AuthService {
       success: true,
       message: 'Đã cập nhật mật khẩu mới và thu hồi toàn bộ phiên đăng nhập cũ thành công',
       accessToken: freshToken,
+      mustChangePassword: false,
     };
   }
 
@@ -427,6 +446,7 @@ export class AuthService {
         avatar: true,
         phone: true,
         isTwoFactorEnabled: true,
+        mustChangePassword: true,
         createdAt: true,
         memberships: {
           include: {
@@ -479,6 +499,7 @@ export class AuthService {
         avatar: true,
         phone: true,
         isTwoFactorEnabled: true,
+        mustChangePassword: true,
         createdAt: true,
       },
     });

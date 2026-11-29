@@ -42,6 +42,7 @@ enum Priority {
 enum MembershipStatus {
   pending
   active
+  suspended
   expired
 }
 
@@ -183,6 +184,7 @@ model User {
   phone                String?      @map("so_dien_thoai")
   twoFactorSecret      String?      @map("ma_bi_mat_2fa")
   isTwoFactorEnabled   Boolean      @default(false) @map("kich_hoat_2fa")
+  mustChangePassword   Boolean      @default(false) @map("bat_buoc_doi_mat_khau")
   createdAt            DateTime     @default(now()) @map("ngay_tao")
   updatedAt            DateTime     @updatedAt @map("ngay_cap_nhat")
 
@@ -244,6 +246,7 @@ model Organization {
   aiLogs             AiSystem[]
   subscriptionInvoices SubscriptionInvoice[]
   legalUpdateAcks    OrgLegalUpdateAck[]
+  organizationRoles  OrganizationRole[]
 
   @@map("doanh_nghiep")
 }
@@ -267,23 +270,26 @@ model Department {
 }
 
 model Membership {
-  id             String           @id @default(uuid())
-  organizationId String           @map("id_doanh_nghiep")
-  userId         String           @map("id_nguoi_dung")
-  departmentId   String?          @map("id_phong_ban")
-  role           UserRole         @default(owner) @map("vai_tro")
-  roleTitle      String?          @map("chuc_danh")
-  permissions    Json?            @default("[]") @map("quyen_han")
-  status         MembershipStatus @default(active) @map("trang_thai")
-  invitedAt      DateTime         @default(now()) @map("ngay_moi")
-  createdAt      DateTime         @default(now()) @map("ngay_tao")
-  updatedAt      DateTime         @updatedAt @map("ngay_cap_nhat")
+  id                 String            @id @default(uuid())
+  organizationId     String            @map("id_doanh_nghiep")
+  userId             String            @map("id_nguoi_dung")
+  departmentId       String?           @map("id_phong_ban")
+  organizationRoleId String?           @map("id_vai_tro_doanh_nghiep")
+  role               UserRole          @default(owner) @map("vai_tro")
+  roleTitle          String?           @map("chuc_danh")
+  permissions        Json?             @default("[]") @map("quyen_han")
+  status             MembershipStatus  @default(active) @map("trang_thai")
+  invitedAt          DateTime          @default(now()) @map("ngay_moi")
+  createdAt          DateTime          @default(now()) @map("ngay_tao")
+  updatedAt          DateTime          @updatedAt @map("ngay_cap_nhat")
 
-  organization   Organization     @relation(fields: [organizationId], references: [id], onDelete: Cascade)
-  user           User             @relation(fields: [userId], references: [id], onDelete: Cascade)
-  department     Department?      @relation(fields: [departmentId], references: [id])
+  organization       Organization      @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  user               User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  department         Department?       @relation(fields: [departmentId], references: [id])
+  organizationRole   OrganizationRole? @relation(fields: [organizationRoleId], references: [id], onDelete: SetNull)
 
   @@unique([organizationId, userId])
+  @@index([organizationRoleId])
   @@map("thanh_vien_doanh_nghiep")
 }
 
@@ -837,4 +843,105 @@ model ConversationMessage {
 
   @@index([conversationId, createdAt])
   @@map("tin_nhan_cuoc_tro_chuyen")
+}
+
+// ===================== PHÂN QUYỀN ĐỘNG THEO VAI TRÒ DOANH NGHIỆP (DYNAMIC RBAC) =====================
+
+model PermissionCatalog {
+  id           String   @id @default(uuid())
+  code         String   @unique @map("ma_quyen")
+  moduleCode   String   @map("ma_nhom_chuc_nang")
+  moduleName   String   @map("ten_nhom_chuc_nang")
+  action       String   @map("hanh_dong")
+  name         String   @map("ten_chuc_nang")
+  description  String?  @map("mo_ta")
+  sortOrder    Int      @default(100) @map("thu_tu")
+  isActive     Boolean  @default(true) @map("dang_hoat_dong")
+  isDeprecated Boolean  @default(false) @map("ngung_su_dung")
+  createdAt    DateTime @default(now()) @map("ngay_tao")
+  updatedAt    DateTime @updatedAt @map("ngay_cap_nhat")
+
+  rolePermissions OrganizationRolePermission[]
+
+  @@index([moduleCode, sortOrder])
+  @@map("danh_muc_quyen_he_thong")
+}
+
+model OrganizationRole {
+  id                String   @id @default(uuid())
+  organizationId    String   @map("id_doanh_nghiep")
+  code              String   @map("ma_vai_tro")
+  name              String   @map("ten_vai_tro")
+  description       String?  @map("mo_ta")
+  baseSystemRole    UserRole @default(staff) @map("vai_tro_nen_enum")
+  isSystem          Boolean  @default(false) @map("vai_tro_mac_dinh")
+  isProtected       Boolean  @default(false) @map("khoa_chinh_sua")
+  isActive          Boolean  @default(true) @map("dang_hoat_dong")
+  permissionVersion Int      @default(1) @map("phien_ban_quyen")
+  createdAt         DateTime @default(now()) @map("ngay_tao")
+  updatedAt         DateTime @updatedAt @map("ngay_cap_nhat")
+
+  organization    Organization                 @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  rolePermissions OrganizationRolePermission[]
+  memberships     Membership[]
+
+  @@unique([organizationId, code])
+  @@index([organizationId, isActive])
+  @@map("vai_tro_doanh_nghiep")
+}
+
+model OrganizationRolePermission {
+  id             String   @id @default(uuid())
+  roleId         String   @map("id_vai_tro")
+  permissionCode String   @map("ma_quyen")
+  createdAt      DateTime @default(now()) @map("ngay_tao")
+
+  role       OrganizationRole  @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  permission PermissionCatalog @relation(fields: [permissionCode], references: [code], onDelete: Cascade)
+
+  @@unique([roleId, permissionCode])
+  @@index([permissionCode])
+  @@map("phan_quyen_vai_tro")
+}
+
+// ===================== DANH MỤC DÙNG CHUNG ĐỘNG (MASTER CATALOG) =====================
+
+model MasterCatalogGroup {
+  id          String   @id @default(uuid())
+  code        String   @unique @map("ma_nhom_danh_muc")
+  name        String   @map("ten_nhom_danh_muc")
+  description String?  @map("mo_ta")
+  allowTenant Boolean  @default(true) @map("cho_phep_dn_tao")
+  isSystem    Boolean  @default(true) @map("nhom_he_thong")
+  sortOrder   Int      @default(100) @map("thu_tu")
+  isActive    Boolean  @default(true) @map("dang_hoat_dong")
+  createdAt   DateTime @default(now()) @map("ngay_tao")
+  updatedAt   DateTime @updatedAt @map("ngay_cap_nhat")
+
+  items MasterCatalogItem[]
+
+  @@map("nhom_danh_muc_dung_chung")
+}
+
+model MasterCatalogItem {
+  id                String   @id @default(uuid())
+  groupCode         String   @map("ma_nhom_danh_muc")
+  organizationScope String   @default("GLOBAL") @map("pham_vi_doanh_nghiep")
+  code              String   @map("ma_muc")
+  name              String   @map("ten_muc")
+  description       String?  @map("mo_ta")
+  color             String?  @map("mau_sac")
+  icon              String?  @map("bieu_tuong")
+  metadata          Json?    @default("{}") @map("du_lieu_mo_rong")
+  sortOrder         Int      @default(100) @map("thu_tu")
+  isSystem          Boolean  @default(false) @map("muc_he_thong")
+  isActive          Boolean  @default(true) @map("dang_hoat_dong")
+  createdAt         DateTime @default(now()) @map("ngay_tao")
+  updatedAt         DateTime @updatedAt @map("ngay_cap_nhat")
+
+  group MasterCatalogGroup @relation(fields: [groupCode], references: [code], onDelete: Cascade)
+
+  @@unique([groupCode, organizationScope, code])
+  @@index([groupCode, organizationScope, isActive, sortOrder])
+  @@map("chi_tiet_danh_muc_dung_chung")
 }
