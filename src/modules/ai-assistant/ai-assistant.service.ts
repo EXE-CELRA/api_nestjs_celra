@@ -59,6 +59,8 @@ export class AIAssistantService implements OnModuleInit, OnModuleDestroy {
   private readonly DLPL_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
   private dlplDocsCache = new Map<string, { data: unknown[]; timestamp: number }>();
   private dlplPenaltiesCache = new Map<string, { data: unknown[]; timestamp: number }>();
+  // Khử trùng lặp các truy vấn DLPL đang bay đồng thời (chống Thundering Herd)
+  private inflightDlplRequests = new Map<string, Promise<unknown>>();
 
   // Rate Limiting nghiệp vụ nội bộ (15 câu/ngày/tổ chức)
   private dailyQueryTracker = new Map<string, { count: number; date: string }>();
@@ -817,76 +819,90 @@ export class AIAssistantService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  async syncLegalRulesFromExternalApi(_categories?: string[]) {
+  async syncLegalRulesFromExternalApi(categories?: string[]) {
     this.logger.log(`[SYNC] Kéo toàn bộ kho văn bản pháp luật thực tế từ Cổng Dữ Liệu Pháp Luật...`);
     const { apiKey, apiUrl } = await this.getEffectiveDLPLConfig();
     const syncedDocs: any[] = [];
+    const seenCodes = new Set<string>();
     let updatedCount = 0;
     let callsMade = 0;
 
+    const searchQueries =
+      Array.isArray(categories) && categories.length > 0
+        ? categories
+        : ['thuế thu nhập doanh nghiệp', 'quản lý thuế', 'hóa đơn chứng từ'];
+
     if (apiKey) {
       try {
-        let page = 1;
-        let hasMore = true;
-        while (hasMore && page <= 5) {
-          const url = `${apiUrl.replace(/\/+$/, '')}/legal-documents?q=${encodeURIComponent('thuế thu nhập doanh nghiệp')}&database=vbqppl&status_id=1&per_page=10&page=${page}`;
-          const res = await fetch(url, { headers: { Authorization: `Bearer ${apiKey}` } });
-          callsMade++;
+        for (const q of searchQueries) {
+          let page = 1;
+          let hasMore = true;
+          while (hasMore && page <= 5) {
+            const url = `${apiUrl.replace(/\/+$/, '')}/legal-documents?q=${encodeURIComponent(q)}&database=vbqppl&status_id=1&per_page=10&page=${page}`;
+            const res = await this.fetchWithRetry(url, { headers: { Authorization: `Bearer ${apiKey}` } });
+            callsMade++;
 
-          if (res.ok) {
-            const json = await res.json();
-            if (json.data && Array.isArray(json.data) && json.data.length > 0) {
-              for (const doc of json.data) {
-                const docData = {
-                  code: doc.code || 'N/A',
-                  name: doc.name || 'Văn bản pháp luật',
-                  category: 'TAX_CIT',
-                  issuedBy: doc.agency?.name || 'Cơ quan nhà nước',
-                  status: doc.status?.name || 'Còn hiệu lực',
-                  effectiveDate: doc.effective_date
-                    ? new Date(doc.effective_date).toLocaleDateString('vi-VN')
-                    : doc.issued_date || 'Đang áp dụng',
-                  sourceUrl:
-                    doc.source_url ||
-                    `https://dulieuphapluat.vn/van-ban/tim-kiem.html?q=${encodeURIComponent(doc.code)}`,
-                  syncedAt: 'Vừa đồng bộ từ DLPL',
-                };
-                syncedDocs.push(docData);
-                updatedCount++;
-                try {
-                  await this.prisma.legalDocument.upsert({
-                    where: { code: docData.code },
-                    update: {
-                      name: docData.name,
-                      issuedBy: docData.issuedBy,
-                      status: docData.status,
-                      effectiveDate: docData.effectiveDate,
-                      sourceUrl: docData.sourceUrl,
-                      syncedAt: new Date(),
-                    },
-                    create: {
-                      code: docData.code,
-                      name: docData.name,
-                      category: docData.category,
-                      issuedBy: docData.issuedBy,
-                      status: docData.status,
-                      effectiveDate: docData.effectiveDate,
-                      sourceUrl: docData.sourceUrl,
-                    },
-                  });
-                } catch {
-                  // skip duplicate error
+            if (res.ok) {
+              const json = await res.json();
+              if (json.data && Array.isArray(json.data) && json.data.length > 0) {
+                for (const doc of json.data) {
+                  const rawCode = String(doc.code || '').trim();
+                  if (!rawCode || seenCodes.has(rawCode)) continue;
+                  seenCodes.add(rawCode);
+
+                  const docData = {
+                    code: rawCode,
+                    name: doc.name || 'Văn bản pháp luật',
+                    category: 'TAX_CIT',
+                    issuedBy: doc.agency?.name || 'Cơ quan nhà nước',
+                    status: doc.status?.name || 'Còn hiệu lực',
+                    effectiveDate: doc.effective_date
+                      ? new Date(doc.effective_date).toLocaleDateString('vi-VN')
+                      : doc.issued_date || 'Đang áp dụng',
+                    sourceUrl:
+                      doc.source_url ||
+                      `https://dulieuphapluat.vn/van-ban/tim-kiem.html?q=${encodeURIComponent(rawCode)}`,
+                    syncedAt: 'Vừa đồng bộ từ DLPL',
+                  };
+                  syncedDocs.push(docData);
+                  updatedCount++;
+                  try {
+                    await this.prisma.legalDocument.upsert({
+                      where: { code: docData.code },
+                      update: {
+                        name: docData.name,
+                        issuedBy: docData.issuedBy,
+                        status: docData.status,
+                        effectiveDate: docData.effectiveDate,
+                        sourceUrl: docData.sourceUrl,
+                        syncedAt: new Date(),
+                      },
+                      create: {
+                        code: docData.code,
+                        name: docData.name,
+                        category: docData.category,
+                        issuedBy: docData.issuedBy,
+                        status: docData.status,
+                        effectiveDate: docData.effectiveDate,
+                        sourceUrl: docData.sourceUrl,
+                      },
+                    });
+                  } catch (upsertErr: unknown) {
+                    this.logger.warn(
+                      `Bỏ qua lỗi lưu văn bản ${docData.code}: ${upsertErr instanceof Error ? upsertErr.message : String(upsertErr)}`,
+                    );
+                  }
                 }
+                hasMore = Boolean(json.meta?.has_more && page < (json.meta?.max_page || 5));
+                page++;
+              } else {
+                hasMore = false;
               }
-              hasMore = Boolean(json.meta?.has_more && page < (json.meta?.max_page || 5));
-              page++;
             } else {
               hasMore = false;
             }
-          } else {
-            hasMore = false;
+            await new Promise((r) => setTimeout(r, 300));
           }
-          await new Promise((r) => setTimeout(r, 400));
         }
       } catch (err: any) {
         this.logger.warn(`Lỗi khi kéo DLPL pages: ${err.message}`);
@@ -896,7 +912,7 @@ export class AIAssistantService implements OnModuleInit, OnModuleDestroy {
     this.queryCache.clear();
     return {
       success: true,
-      message: `Đã kéo về thành công toàn bộ ${updatedCount} văn bản pháp luật Thuế TNDN từ Cổng Dữ Liệu Pháp Luật (Tiêu tốn ${callsMade} lượt API)!`,
+      message: `Đã kéo về thành công ${updatedCount} văn bản pháp luật từ Cổng Dữ Liệu Pháp Luật (Tiêu tốn ${callsMade} lượt API)!`,
       updatedCount,
       callsMade,
       syncedDocs,
@@ -920,34 +936,56 @@ export class AIAssistantService implements OnModuleInit, OnModuleDestroy {
       }>;
     }
 
-    const { apiKey, apiUrl } = await this.getEffectiveDLPLConfig();
-    if (!apiKey) return [];
-
-    const url = `${apiUrl.replace(/\/+$/, '')}/legal-documents?q=${encodeURIComponent(query)}&database=vbqppl&status_id=1&sort=relevance&per_page=${limit}`;
-    const res = await this.fetchWithRetry(url, { headers: { Authorization: `Bearer ${apiKey}` } });
-    if (res.ok) {
-      const json: Record<string, unknown> = await res.json();
-      if (json.success && Array.isArray(json.data)) {
-        const mapped = (json.data as Record<string, unknown>[]).map((doc) => ({
-          id: String(doc.id || ''),
-          code: String(doc.code || ''),
-          name: String(doc.name || ''),
-          database: String(doc.database || ''),
-          status: (doc.status as Record<string, unknown>)?.name
-            ? String((doc.status as Record<string, unknown>).name)
-            : 'Còn hiệu lực',
-          effectiveDate: String(doc.effective_date || ''),
-          issuedDate: String(doc.issued_date || ''),
-          sourceUrl:
-            cleanDLPLUrl(doc.source_url as string) ||
-            matchCoreLegalDocUrl(doc.code as string) ||
-            `https://dulieuphapluat.vn/van-ban/tim-kiem.html?q=${encodeURIComponent(doc.code as string)}`,
-        }));
-        this.setLruCache(this.dlplDocsCache, normalizedQuery, { data: mapped, timestamp: Date.now() }, 300);
-        return mapped;
-      }
+    const inflightKey = `docs::${normalizedQuery}::${limit}`;
+    const existingPromise = this.inflightDlplRequests.get(inflightKey);
+    if (existingPromise) {
+      return existingPromise as Promise<Array<{
+        id: string;
+        code: string;
+        name: string;
+        database: string;
+        status: string;
+        effectiveDate: string;
+        issuedDate: string;
+        sourceUrl: string;
+      }>>;
     }
-    return [];
+
+    const taskPromise = (async () => {
+      const { apiKey, apiUrl } = await this.getEffectiveDLPLConfig();
+      if (!apiKey) return [];
+
+      const url = `${apiUrl.replace(/\/+$/, '')}/legal-documents?q=${encodeURIComponent(query)}&database=vbqppl&status_id=1&sort=relevance&per_page=${limit}`;
+      const res = await this.fetchWithRetry(url, { headers: { Authorization: `Bearer ${apiKey}` } });
+      if (res.ok) {
+        const json: Record<string, unknown> = await res.json();
+        if (json.success && Array.isArray(json.data)) {
+          const mapped = (json.data as Record<string, unknown>[]).map((doc) => ({
+            id: String(doc.id || ''),
+            code: String(doc.code || ''),
+            name: String(doc.name || ''),
+            database: String(doc.database || ''),
+            status: (doc.status as Record<string, unknown>)?.name
+              ? String((doc.status as Record<string, unknown>).name)
+              : 'Còn hiệu lực',
+            effectiveDate: String(doc.effective_date || ''),
+            issuedDate: String(doc.issued_date || ''),
+            sourceUrl:
+              cleanDLPLUrl(doc.source_url as string) ||
+              matchCoreLegalDocUrl(doc.code as string) ||
+              `https://dulieuphapluat.vn/van-ban/tim-kiem.html?q=${encodeURIComponent(doc.code as string)}`,
+          }));
+          this.setLruCache(this.dlplDocsCache, normalizedQuery, { data: mapped, timestamp: Date.now() }, 300);
+          return mapped;
+        }
+      }
+      return [];
+    })().finally(() => {
+      this.inflightDlplRequests.delete(inflightKey);
+    });
+
+    this.inflightDlplRequests.set(inflightKey, taskPromise);
+    return taskPromise;
   }
 
   async searchDLPLPenalties(query: string, limit = 2) {
@@ -957,33 +995,55 @@ export class AIAssistantService implements OnModuleInit, OnModuleDestroy {
       return cached.data;
     }
 
-    const { apiKey, apiUrl } = await this.getEffectiveDLPLConfig();
-    if (!apiKey) return [];
-
-    const url = `${apiUrl.replace(/\/+$/, '')}/administrative-penalties?q=${encodeURIComponent(query)}&per_page=${limit}`;
-    const res = await this.fetchWithRetry(url, { headers: { Authorization: `Bearer ${apiKey}` } });
-    if (res.ok) {
-      const json: Record<string, unknown> = await res.json();
-      if (json.success && Array.isArray(json.data)) {
-        this.setLruCache(
-          this.dlplPenaltiesCache,
-          normalizedQuery,
-          { data: json.data, timestamp: Date.now() },
-          300,
-        );
-        return json.data;
-      }
+    const inflightKey = `penalties::${normalizedQuery}::${limit}`;
+    const existingPromise = this.inflightDlplRequests.get(inflightKey);
+    if (existingPromise) {
+      return existingPromise as Promise<unknown[]>;
     }
-    return [];
+
+    const taskPromise = (async () => {
+      const { apiKey, apiUrl } = await this.getEffectiveDLPLConfig();
+      if (!apiKey) return [];
+
+      const url = `${apiUrl.replace(/\/+$/, '')}/administrative-penalties?q=${encodeURIComponent(query)}&per_page=${limit}`;
+      const res = await this.fetchWithRetry(url, { headers: { Authorization: `Bearer ${apiKey}` } });
+      if (res.ok) {
+        const json: Record<string, unknown> = await res.json();
+        if (json.success && Array.isArray(json.data)) {
+          this.setLruCache(
+            this.dlplPenaltiesCache,
+            normalizedQuery,
+            { data: json.data, timestamp: Date.now() },
+            300,
+          );
+          return json.data;
+        }
+      }
+      return [];
+    })().finally(() => {
+      this.inflightDlplRequests.delete(inflightKey);
+    });
+
+    this.inflightDlplRequests.set(inflightKey, taskPromise);
+    return taskPromise;
   }
 
-  private async fetchWithRetry(url: string, options: RequestInit, maxRetries = 2): Promise<Response> {
+  private async fetchWithRetry(
+    url: string,
+    options: RequestInit,
+    maxRetries = 2,
+    timeoutMs = 10000,
+  ): Promise<Response> {
     for (let attempt = 0; attempt <= maxRetries; attempt++) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
       try {
-        const res = await fetch(url, options);
+        const res = await fetch(url, { ...options, signal: controller.signal });
         if (res.ok || res.status === 429) return res;
       } catch {
-        // retry
+        // retry on network/timeout error
+      } finally {
+        clearTimeout(timer);
       }
       if (attempt < maxRetries) {
         await new Promise((resolve) => setTimeout(resolve, 1000 * (attempt + 1)));

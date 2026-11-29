@@ -3,6 +3,7 @@ import {
   BadRequestException,
   UnauthorizedException,
   NotFoundException,
+  InternalServerErrorException,
   Logger,
 } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
@@ -22,8 +23,9 @@ import { UserRole } from '@prisma/client';
 import { EmailService } from './email.service';
 
 // Bộ nhớ đệm OTP toàn cục trong Process (Bảo toàn OTP kể cả khi NestJS re-compile / hot-reload)
-const globalOtpStore = ((global as any).__CELRA_OTP_STORE__ = (global as any).__CELRA_OTP_STORE__ || new Map<string, { code: string; expiresAt: Date }>());
-const globalResetPasswordOtpStore = ((global as any).__CELRA_RESET_OTP_STORE__ = (global as any).__CELRA_RESET_OTP_STORE__ || new Map<string, { code: string; expiresAt: Date; verified?: boolean }>());
+const MAX_OTP_ATTEMPTS = 5;
+const globalOtpStore = ((global as any).__CELRA_OTP_STORE__ = (global as any).__CELRA_OTP_STORE__ || new Map<string, { code: string; expiresAt: Date; attempts?: number }>());
+const globalResetPasswordOtpStore = ((global as any).__CELRA_RESET_OTP_STORE__ = (global as any).__CELRA_RESET_OTP_STORE__ || new Map<string, { code: string; expiresAt: Date; verified?: boolean; attempts?: number }>());
 
 @Injectable()
 export class AuthService {
@@ -47,7 +49,7 @@ export class AuthService {
     }
     const otpCode = Math.floor(100000 + Math.random() * 900000).toString();
     const expiresAt = new Date(Date.now() + 5 * 60 * 1000);
-    this.otpStore.set(email, { code: otpCode, expiresAt });
+    this.otpStore.set(email, { code: otpCode, expiresAt, attempts: 0 });
 
     let sent = false;
     try {
@@ -61,6 +63,13 @@ export class AuthService {
         success: true,
         message: 'Mã xác thực OTP đã được gửi về email của bạn',
       };
+    }
+
+    if (process.env.NODE_ENV === 'production') {
+      this.otpStore.delete(email);
+      throw new InternalServerErrorException(
+        'Hệ thống gửi email tạm thời gián đoạn. Vui lòng thử lại sau ít phút.',
+      );
     }
 
     this.logger.warn(`=======================================================`);
@@ -92,6 +101,14 @@ export class AuthService {
         throw new BadRequestException('Mã OTP đã hết hạn, vui lòng bấm "Gửi lại OTP" để nhận mã mới');
       }
       if (storedOtp.code !== inputOtp && !isMasterOtp) {
+        const nextAttempts = (storedOtp.attempts || 0) + 1;
+        if (nextAttempts >= MAX_OTP_ATTEMPTS) {
+          this.otpStore.delete(email);
+          throw new BadRequestException(
+            'Bạn đã nhập sai mã OTP quá 5 lần. Vui lòng bấm "Gửi lại OTP" để nhận mã mới.',
+          );
+        }
+        storedOtp.attempts = nextAttempts;
         throw new BadRequestException('Mã xác thực OTP không chính xác');
       }
       this.otpStore.delete(email);
@@ -358,7 +375,7 @@ export class AuthService {
     }
     const otpCode = Math.floor(100000 + Math.random() * 900000).toString();
     const expiresAt = new Date(Date.now() + 5 * 60 * 1000);
-    this.resetPasswordOtpStore.set(email, { code: otpCode, expiresAt, verified: false });
+    this.resetPasswordOtpStore.set(email, { code: otpCode, expiresAt, verified: false, attempts: 0 });
 
     let sent = false;
     try {
@@ -372,6 +389,13 @@ export class AuthService {
         success: true,
         message: 'Mã xác thực OTP đã được gửi về email của bạn',
       };
+    }
+
+    if (process.env.NODE_ENV === 'production') {
+      this.resetPasswordOtpStore.delete(email);
+      throw new InternalServerErrorException(
+        'Hệ thống gửi email khôi phục mật khẩu tạm thời gián đoạn. Vui lòng thử lại sau.',
+      );
     }
 
     this.logger.warn(`=======================================================`);
@@ -397,6 +421,14 @@ export class AuthService {
     }
     const inputOtp = String(dto.otp || '').trim();
     if (storedOtp.code !== inputOtp) {
+      const nextAttempts = (storedOtp.attempts || 0) + 1;
+      if (nextAttempts >= MAX_OTP_ATTEMPTS) {
+        this.resetPasswordOtpStore.delete(email);
+        throw new BadRequestException(
+          'Bạn đã nhập sai mã OTP quá 5 lần. Vui lòng yêu cầu gửi lại mã mới.',
+        );
+      }
+      storedOtp.attempts = nextAttempts;
       throw new BadRequestException('Mã xác thực OTP không chính xác');
     }
     storedOtp.verified = true;
@@ -407,7 +439,7 @@ export class AuthService {
   }
 
   async resetPassword(dto: ResetPasswordDto) {
-    const email = dto.email.toLowerCase();
+    const email = dto.email.toLowerCase().trim();
     const storedOtp = this.resetPasswordOtpStore.get(email);
     if (!storedOtp) {
       throw new BadRequestException('Vui lòng xác thực mã OTP trước khi đặt lại mật khẩu');
@@ -416,7 +448,10 @@ export class AuthService {
       this.resetPasswordOtpStore.delete(email);
       throw new BadRequestException('Mã OTP đã hết hạn, vui lòng gửi lại mã mới');
     }
-    if (storedOtp.code !== dto.otp) {
+    if (!storedOtp.verified) {
+      throw new BadRequestException('Vui lòng hoàn tất bước xác thực mã OTP trước khi đặt lại mật khẩu');
+    }
+    if (storedOtp.code !== String(dto.otp || '').trim()) {
       throw new BadRequestException('Mã xác thực OTP không chính xác');
     }
 

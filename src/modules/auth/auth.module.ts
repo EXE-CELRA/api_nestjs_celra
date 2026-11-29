@@ -12,12 +12,21 @@ import { EmailService } from './email.service';
     JwtModule.registerAsync({
       imports: [ConfigModule],
       inject: [ConfigService],
-      useFactory: (config: ConfigService) => ({
-        secret: config.get<string>('JWT_SECRET', 'celra_jwt_secret_default'),
-        signOptions: {
-          expiresIn: (config.get<string>('JWT_EXPIRES_IN', '7d') as `${number}d`) || '7d',
-        },
-      }),
+      useFactory: (config: ConfigService) => {
+        const jwtSecret = config.get<string>('JWT_SECRET');
+        const isProd = process.env.NODE_ENV === 'production';
+        if (isProd && (!jwtSecret || jwtSecret === 'celra_jwt_secret_default')) {
+          throw new Error(
+            'FATAL SECURITY ERROR: Biến môi trường JWT_SECRET chưa được cấu hình an toàn cho môi trường production.',
+          );
+        }
+        return {
+          secret: jwtSecret || 'celra_jwt_secret_default',
+          signOptions: {
+            expiresIn: (config.get<string>('JWT_EXPIRES_IN', '7d') as `${number}d`) || '7d',
+          },
+        };
+      },
     }),
   ],
   controllers: [AuthController],
