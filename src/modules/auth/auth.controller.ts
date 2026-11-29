@@ -92,6 +92,16 @@ export class AuthController {
     return this.authService.updateProfile(userId, dto);
   }
 
+  @Post('logout')
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Đăng xuất và thu hồi hiệu lực Access Token hiện tại' })
+  async logout(
+    @CurrentUser('jti') jti?: string,
+    @CurrentUser('exp') exp?: number,
+  ) {
+    return this.authService.logout(jti, exp);
+  }
+
   @Patch('change-password')
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Đổi mật khẩu người dùng' })

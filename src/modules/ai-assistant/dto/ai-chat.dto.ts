@@ -1,6 +1,21 @@
 import { IsNotEmpty, IsString, IsOptional, IsArray, ValidateNested, IsIn } from 'class-validator';
 import { Type } from 'class-transformer';
 import { Priority, UserRole } from '@prisma/client';
+import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+
+export class CreateConversationDto {
+  @ApiPropertyOptional({ example: 'Hỏi về mức thuế suất TNDN 2026' })
+  @IsOptional()
+  @IsString()
+  title?: string;
+}
+
+export class UpdateConversationTitleDto {
+  @ApiProperty({ example: 'Hỏi về mức thuế suất TNDN 2026' })
+  @IsNotEmpty()
+  @IsString()
+  title!: string;
+}
 
 export class ChatHistoryItemDto {
   @IsIn(['user', 'assistant'])

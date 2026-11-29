@@ -7,6 +7,10 @@ export class SubscribePlanDto {
   planCode!: SubscriptionPlanCode;
 
   @IsOptional()
+  @IsIn(['MONTHLY', 'YEARLY'])
+  billingCycle?: 'MONTHLY' | 'YEARLY' = 'MONTHLY';
+
+  @IsOptional()
   @IsString()
   paymentMethod?: 'VietQR' | 'Sandbox' | 'BankTransfer' = 'VietQR';
 

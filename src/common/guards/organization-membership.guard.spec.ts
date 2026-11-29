@@ -117,10 +117,11 @@ describe('Layer 1 Multi-Tenant Isolation & RBAC Guards', () => {
 
   it('RolesGuard kiểm tra đúng vai trò theo từng doanh nghiệp (activeMembership.role) thay vì vai trò toàn cục', () => {
     const reflector = {
-      getAllAndOverride: jest
-        .fn()
-        .mockReturnValueOnce(false) // IS_PUBLIC_KEY
-        .mockReturnValueOnce([UserRole.owner]), // ROLES_KEY
+      getAllAndOverride: jest.fn((key: string) => {
+        if (key === 'isPublic') return false;
+        if (key === 'roles') return [UserRole.owner];
+        return undefined;
+      }),
     } as unknown as Reflector;
 
     const rolesGuard = new RolesGuard(reflector);
