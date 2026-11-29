@@ -3,14 +3,21 @@ import {
   BadRequestException,
   NotFoundException,
   ConflictException,
+  Optional,
 } from '@nestjs/common';
 import { PrismaService } from '../../database/prisma.service';
 import { CreateOrganizationDto, UpdateOrganizationDto } from './dto/organization.dto';
-import { UserRole, ContextStatus, ContextGroup } from '@prisma/client';
+import { UserRole, ContextStatus, ContextGroup, MembershipStatus } from '@prisma/client';
+import { OrganizationRoleService } from '../organization-role/organization-role.service';
+import { MasterCatalogService } from '../master-catalog/master-catalog.service';
 
 @Injectable()
 export class OrganizationService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() private readonly organizationRoleService?: OrganizationRoleService,
+    @Optional() private readonly masterCatalogService?: MasterCatalogService,
+  ) {}
 
   async create(userId: string, dto: CreateOrganizationDto) {
     const taxCode = dto.taxCode;
@@ -42,7 +49,11 @@ export class OrganizationService {
     const representativeName = dto.representativeName || companyName;
     const registrantRole = dto.registrantRole || 'Chủ doanh nghiệp';
 
-    return this.prisma.$transaction(async (tx) => {
+    const deptTemplates = this.masterCatalogService
+      ? await this.masterCatalogService.getEffectiveGroupItems('DEPARTMENT_TEMPLATE')
+      : [];
+
+    const createdOrg = await this.prisma.$transaction(async (tx) => {
       // 1. Tạo Doanh nghiệp
       const org = await tx.organization.create({
         data: {
@@ -62,33 +73,45 @@ export class OrganizationService {
         },
       });
 
-      // 2. Tạo 3 phòng ban mặc định phục vụ quản trị & kế toán thuế TNDN
-      const adminDept = await tx.department.create({
-        data: {
-          organizationId: org.id,
-          name: 'Ban Giám đốc & Quản trị',
-          code: 'ADM',
-          description: 'Phê duyệt hồ sơ pháp nhân, ký số tờ khai và quyết toán thuế TNDN',
-        },
-      });
+      // 2. Tạo phòng ban khởi tạo dựa theo Danh mục dùng chung (DEPARTMENT_TEMPLATE) hoặc 3 phòng ban mặc định
+      const effectiveDeptTemplates =
+        deptTemplates.length > 0
+          ? deptTemplates
+          : [
+              {
+                name: 'Ban Giám đốc & Quản trị',
+                code: 'ADM',
+                description: 'Phê duyệt hồ sơ pháp nhân, ký số tờ khai và quyết toán thuế TNDN',
+                metadata: { isOwnerDefaultDept: true },
+              },
+              {
+                name: 'Phòng Kế toán & Thuế TNDN',
+                code: 'ACC',
+                description: 'Phụ trách sổ thu chi, bóc tách chi phí Mục B4 và kê khai thuế TNDN',
+                metadata: {},
+              },
+              {
+                name: 'Bộ phận Chứng từ & Thanh toán',
+                code: 'OPS',
+                description: 'Tập hợp hóa đơn đầu vào, ủy nhiệm chi ngân hàng và bảng kê chi phí',
+                metadata: {},
+              },
+            ];
 
-      await tx.department.create({
-        data: {
-          organizationId: org.id,
-          name: 'Phòng Kế toán & Thuế TNDN',
-          code: 'ACC',
-          description: 'Phụ trách sổ thu chi, bóc tách chi phí Mục B4 và kê khai thuế TNDN',
-        },
-      });
-
-      await tx.department.create({
-        data: {
-          organizationId: org.id,
-          name: 'Bộ phận Chứng từ & Thanh toán',
-          code: 'OPS',
-          description: 'Tập hợp hóa đơn đầu vào, ủy nhiệm chi ngân hàng và bảng kê chi phí',
-        },
-      });
+      let ownerDeptId: string | null = null;
+      for (const tpl of effectiveDeptTemplates) {
+        const createdDept = await tx.department.create({
+          data: {
+            organizationId: org.id,
+            name: tpl.name,
+            code: tpl.code,
+            description: tpl.description || undefined,
+          },
+        });
+        if (!ownerDeptId || tpl.metadata?.isOwnerDefaultDept === true) {
+          ownerDeptId = createdDept.id;
+        }
+      }
 
       // 3. Gán quyền Owner cho người tạo
       await tx.membership.create({
@@ -97,7 +120,7 @@ export class OrganizationService {
           userId,
           role: UserRole.owner,
           roleTitle: registrantRole,
-          departmentId: adminDept.id,
+          departmentId: ownerDeptId,
           permissions: ['all'],
         },
       });
@@ -192,11 +215,17 @@ export class OrganizationService {
 
       return org;
     });
+
+    if (this.organizationRoleService) {
+      await this.organizationRoleService.ensureOrgRolesSeeded(createdOrg.id);
+    }
+
+    return createdOrg;
   }
 
   async getMyOrganizations(userId: string) {
     const memberships = await this.prisma.membership.findMany({
-      where: { userId },
+      where: { userId, status: MembershipStatus.active },
       include: {
         organization: {
           include: {

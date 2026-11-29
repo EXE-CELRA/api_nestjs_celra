@@ -13,20 +13,24 @@ import { DepartmentService } from './department.service';
 import { CreateDepartmentDto, UpdateDepartmentDto } from './dto/department.dto';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { OrganizationMembershipGuard } from '../../common/guards/organization-membership.guard';
-import { RolesGuard } from '../../common/guards/roles.guard';
-import { Roles } from '../../common/decorators/roles.decorator';
 import { ValidatedOrgId } from '../../common/decorators/current-user.decorator';
-import { UserRole } from '@prisma/client';
+import { PermissionGuard } from '../organization-role/permission.guard';
+import { RequirePermission } from '../organization-role/require-permission.decorator';
 
 @ApiTags('Departments (Phòng ban)')
 @Controller('departments')
-@UseGuards(JwtAuthGuard, OrganizationMembershipGuard, RolesGuard)
+@UseGuards(JwtAuthGuard, OrganizationMembershipGuard, PermissionGuard)
 @ApiBearerAuth()
 export class DepartmentController {
   constructor(private readonly deptService: DepartmentService) {}
 
   @Post()
-  @Roles(UserRole.owner)
+  @RequirePermission({
+    code: 'organization.department.manage',
+    moduleCode: 'organization',
+    name: 'Quản lý phòng ban',
+    action: 'manage',
+  })
   @ApiHeader({ name: 'x-organization-id', description: 'ID của Doanh nghiệp hiện tại' })
   @ApiOperation({ summary: 'Tạo phòng ban mới trong doanh nghiệp' })
   async create(
@@ -37,6 +41,12 @@ export class DepartmentController {
   }
 
   @Get()
+  @RequirePermission({
+    code: 'organization.view',
+    moduleCode: 'organization',
+    name: 'Xem thông tin doanh nghiệp & phòng ban',
+    action: 'view',
+  })
   @ApiHeader({ name: 'x-organization-id', description: 'ID của Doanh nghiệp hiện tại' })
   @ApiOperation({ summary: 'Lấy danh sách các phòng ban kèm số lượng nhân sự' })
   async findAll(@ValidatedOrgId() orgId: string) {
@@ -44,7 +54,12 @@ export class DepartmentController {
   }
 
   @Patch(':id')
-  @Roles(UserRole.owner)
+  @RequirePermission({
+    code: 'organization.department.manage',
+    moduleCode: 'organization',
+    name: 'Quản lý phòng ban',
+    action: 'manage',
+  })
   @ApiHeader({ name: 'x-organization-id', description: 'ID của Doanh nghiệp hiện tại' })
   @ApiOperation({ summary: 'Cập nhật thông tin phòng ban' })
   async update(
@@ -56,7 +71,12 @@ export class DepartmentController {
   }
 
   @Delete(':id')
-  @Roles(UserRole.owner)
+  @RequirePermission({
+    code: 'organization.department.manage',
+    moduleCode: 'organization',
+    name: 'Quản lý phòng ban',
+    action: 'manage',
+  })
   @ApiHeader({ name: 'x-organization-id', description: 'ID của Doanh nghiệp hiện tại' })
   @ApiOperation({ summary: 'Xóa phòng ban' })
   async remove(

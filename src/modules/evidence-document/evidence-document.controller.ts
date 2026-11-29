@@ -20,9 +20,9 @@ import { EvidenceDocumentService } from './evidence-document.service';
 import { VerifyEvidenceDto, UploadEvidenceDto } from './dto/evidence.dto';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { OrganizationMembershipGuard } from '../../common/guards/organization-membership.guard';
-import { RolesGuard } from '../../common/guards/roles.guard';
-import { Roles } from '../../common/decorators/roles.decorator';
 import { CurrentUser, ValidatedOrgId } from '../../common/decorators/current-user.decorator';
+import { PermissionGuard } from '../organization-role/permission.guard';
+import { RequirePermission } from '../organization-role/require-permission.decorator';
 
 interface TenantRequest extends Request {
   activeMembership?: {
@@ -32,12 +32,18 @@ interface TenantRequest extends Request {
 
 @ApiTags('Evidence & Documents (Bằng chứng số & Thẩm tra)')
 @Controller('evidence-documents')
-@UseGuards(JwtAuthGuard, OrganizationMembershipGuard, RolesGuard)
+@UseGuards(JwtAuthGuard, OrganizationMembershipGuard, PermissionGuard)
 @ApiBearerAuth()
 export class EvidenceDocumentController {
   constructor(private readonly evidenceService: EvidenceDocumentService) {}
 
   @Post('upload')
+  @RequirePermission({
+    code: 'evidence.upload',
+    moduleCode: 'evidence',
+    name: 'Tải lên chứng từ & minh chứng',
+    action: 'create',
+  })
   @ApiHeader({ name: 'x-organization-id', description: 'ID Doanh nghiệp' })
   @ApiConsumes('multipart/form-data')
   @ApiOperation({ summary: 'Tải lên chứng từ tuân thủ (Xử lý trên RAM -> Mã hóa AES-256-GCM -> Lưu thẳng lên Supabase Private Cloud)' })
@@ -75,6 +81,12 @@ export class EvidenceDocumentController {
   }
 
   @Get()
+  @RequirePermission({
+    code: 'evidence.view',
+    moduleCode: 'evidence',
+    name: 'Xem kho chứng từ & minh chứng',
+    action: 'view',
+  })
   @ApiHeader({ name: 'x-organization-id', description: 'ID Doanh nghiệp' })
   @ApiOperation({ summary: 'Lấy kho lưu trữ tất cả bằng chứng số của Doanh nghiệp' })
   async findAll(
@@ -85,6 +97,12 @@ export class EvidenceDocumentController {
   }
 
   @Get(':id')
+  @RequirePermission({
+    code: 'evidence.view',
+    moduleCode: 'evidence',
+    name: 'Xem kho chứng từ & minh chứng',
+    action: 'view',
+  })
   @ApiHeader({ name: 'x-organization-id', description: 'ID Doanh nghiệp' })
   @ApiOperation({ summary: 'Lấy chi tiết bằng chứng số theo ID' })
   async findOne(
@@ -95,6 +113,12 @@ export class EvidenceDocumentController {
   }
 
   @Get(':id/download')
+  @RequirePermission({
+    code: 'evidence.download',
+    moduleCode: 'evidence',
+    name: 'Tải xuống tệp chứng từ đã giải mã',
+    action: 'export',
+  })
   @ApiHeader({ name: 'x-organization-id', description: 'ID Doanh nghiệp' })
   @ApiOperation({ summary: 'Tải về tệp bằng chứng số (Giải mã AES-256-GCM & kiểm tra toàn vẹn SHA-256)' })
   async downloadFile(
@@ -121,7 +145,12 @@ export class EvidenceDocumentController {
   }
 
   @Patch(':id/verify')
-  @Roles(UserRole.owner)
+  @RequirePermission({
+    code: 'evidence.verify',
+    moduleCode: 'evidence',
+    name: 'Thẩm tra / duyệt & từ chối chứng từ',
+    action: 'approve',
+  })
   @ApiHeader({ name: 'x-organization-id', description: 'ID Doanh nghiệp' })
   @ApiOperation({ summary: 'Thẩm tra bằng chứng (Chỉ Chủ doanh nghiệp)' })
   async verify(
