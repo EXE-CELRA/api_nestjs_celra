@@ -2,7 +2,14 @@ import { Injectable, Logger, BadRequestException, Inject, forwardRef } from '@ne
 import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '../../database/prisma.service';
 import { AIAssistantService } from '../ai-assistant/ai-assistant.service';
-import { cleanDLPLUrl } from '../../common/constants/legal-docs.constant';
+import {
+  cleanDLPLUrl,
+  APPROVED_LEGAL_UPDATES_CONFIG_KEY,
+  DEFAULT_LEGAL_UPDATE_OPTIONS,
+  parseApprovedLegalUpdates,
+  type ApprovedLegalUpdateRecord,
+} from '../../common/constants/legal-docs.constant';
+import { ApproveLegalUpdateDto } from './dto/admin.dto';
 import { AdminConfigStore } from './admin-config.store';
 
 /**
@@ -68,7 +75,7 @@ export class AdminDlplService {
     const skip = (page - 1) * limit;
 
     // ĐỌC TRỰC TIẾP TỪ DATABASE POSTGRESQL (Bảng van_ban_phap_luat)
-    const [totalInDb, docsInDb] = await Promise.all([
+    const [totalInDb, docsInDb, approvedConfig] = await Promise.all([
       this.prisma.legalDocument.count({ where: { category: 'TAX_CIT' } }),
       this.prisma.legalDocument.findMany({
         where: { category: 'TAX_CIT' },
@@ -76,19 +83,34 @@ export class AdminDlplService {
         skip,
         take: limit,
       }),
+      this.prisma.systemConfig.findUnique({
+        where: { key: APPROVED_LEGAL_UPDATES_CONFIG_KEY },
+      }),
     ]);
+
+    const approvedList = parseApprovedLegalUpdates(approvedConfig?.value);
+    const approvedByCode = new Map(
+      approvedList.filter((item) => item.isActive !== false).map((item) => [item.sourceCode, item]),
+    );
 
     if (docsInDb.length > 0) {
       return {
-        data: docsInDb.map((d) => ({
-          code: d.code,
-          name: d.name,
-          category: d.category,
-          issuedBy: d.issuedBy || 'Cơ quan nhà nước',
-          status: d.status,
-          effectiveDate: d.effectiveDate || 'Đang áp dụng',
-          sourceUrl: cleanDLPLUrl(d.sourceUrl),
-        })),
+        data: docsInDb.map((d) => {
+          const approved = approvedByCode.get(d.code);
+          return {
+            id: d.id,
+            code: d.code,
+            name: d.name,
+            category: d.category,
+            issuedBy: d.issuedBy || 'Cơ quan nhà nước',
+            status: d.status,
+            effectiveDate: d.effectiveDate || 'Đang áp dụng',
+            sourceUrl: cleanDLPLUrl(d.sourceUrl),
+            isApproved: Boolean(approved),
+            approvedUpdateId: approved?.id || null,
+            approvedAt: approved?.approvedAt || null,
+          };
+        }),
         total: totalInDb,
         page,
         limit,
@@ -209,6 +231,135 @@ export class AdminDlplService {
     return {
       apiKey: '',
       apiUrl: 'https://api.dulieuphapluat.vn/v1',
+    };
+  }
+
+  /**
+   * Lấy danh sách thông báo cập nhật luật đã được Admin phê duyệt & phát hành lên Dashboard doanh nghiệp
+   */
+  async getApprovedLegalUpdates() {
+    const [approvedConfig, acks] = await Promise.all([
+      this.prisma.systemConfig.findUnique({
+        where: { key: APPROVED_LEGAL_UPDATES_CONFIG_KEY },
+      }),
+      this.prisma.orgLegalUpdateAck.findMany({
+        select: { sourceCode: true, sourceVersion: true, status: true },
+      }),
+    ]);
+
+    const items = parseApprovedLegalUpdates(approvedConfig?.value)
+      .filter((item) => item.isActive !== false)
+      .sort((a, b) => new Date(b.approvedAt).getTime() - new Date(a.approvedAt).getTime())
+      .map((item) => {
+        const matchedAcks = acks.filter(
+          (a) => a.sourceCode === item.sourceCode && a.sourceVersion === item.sourceVersion,
+        );
+        return {
+          ...item,
+          confirmedCount: matchedAcks.filter((a) => a.status === 'CONFIRMED').length,
+          dismissedCount: matchedAcks.filter((a) => a.status === 'DISMISSED').length,
+        };
+      });
+
+    return {
+      items,
+      total: items.length,
+    };
+  }
+
+  /**
+   * Admin phê duyệt & phát hành một bản cập nhật luật mới ra Dashboard các doanh nghiệp
+   */
+  async approveLegalUpdate(dto: ApproveLegalUpdateDto, approvedBy?: string) {
+    const sourceCode = dto.sourceCode.trim();
+    const title = dto.title.trim();
+    if (!sourceCode || !title) {
+      throw new BadRequestException('Mã văn bản/quy tắc và tiêu đề không được để trống.');
+    }
+
+    const existingConfig = await this.prisma.systemConfig.findUnique({
+      where: { key: APPROVED_LEGAL_UPDATES_CONFIG_KEY },
+    });
+    const currentList = parseApprovedLegalUpdates(existingConfig?.value);
+
+    const nowIso = new Date().toISOString();
+    const sourceVersion = dto.sourceVersion?.trim() || nowIso;
+    const newRecord: ApprovedLegalUpdateRecord = {
+      id: `approved_${dto.sourceType.toLowerCase()}_${sourceCode.replace(/[^a-zA-Z0-9_-]/g, '_')}_${Date.now()}`,
+      sourceType: dto.sourceType,
+      sourceCode,
+      sourceVersion,
+      title,
+      legalReference: dto.legalReference?.trim() || `${sourceCode} — ${title}`,
+      issuedBy: dto.issuedBy?.trim() || 'Cổng Dữ Liệu Pháp Luật',
+      effectiveDate: dto.effectiveDate?.trim() || 'Đang có hiệu lực',
+      sourceUrl: dto.sourceUrl?.trim() ? cleanDLPLUrl(dto.sourceUrl.trim()) : undefined,
+      question:
+        dto.question?.trim() ||
+        `Doanh nghiệp đã rà soát và áp dụng các yêu cầu của "${sourceCode} — ${title}" vào hồ sơ tuân thủ kỳ hiện tại chưa?`,
+      options:
+        Array.isArray(dto.options) && dto.options.length > 0
+          ? dto.options.map((o) => o.trim()).filter(Boolean)
+          : DEFAULT_LEGAL_UPDATE_OPTIONS,
+      approvedAt: nowIso,
+      approvedBy: approvedBy || 'Quản trị viên CELRA',
+      isActive: true,
+    };
+
+    // Loại bỏ bản cũ cùng sourceCode để tránh phát hành trùng lặp
+    const nextList = [
+      newRecord,
+      ...currentList.filter((item) => item.sourceCode !== sourceCode),
+    ];
+
+    await this.prisma.systemConfig.upsert({
+      where: { key: APPROVED_LEGAL_UPDATES_CONFIG_KEY },
+      update: { value: JSON.stringify(nextList) },
+      create: {
+        key: APPROVED_LEGAL_UPDATES_CONFIG_KEY,
+        value: JSON.stringify(nextList),
+        note: 'Danh sách thông báo cập nhật pháp luật mới đã được Admin phê duyệt phát hành ra Dashboard doanh nghiệp',
+      },
+    });
+
+    this.logger.log(
+      `[LEGAL BROADCAST] Admin (${newRecord.approvedBy}) đã phê duyệt & phát hành cập nhật luật: ${sourceCode}`,
+    );
+
+    return {
+      success: true,
+      item: newRecord,
+      totalApproved: nextList.length,
+      message: `Đã phê duyệt và phát hành thông báo cập nhật "${sourceCode}" tới Dashboard các doanh nghiệp!`,
+    };
+  }
+
+  /**
+   * Admin thu hồi (ẩn) một thông báo cập nhật pháp luật đã phát hành
+   */
+  async revokeApprovedLegalUpdate(idOrCode: string) {
+    const existingConfig = await this.prisma.systemConfig.findUnique({
+      where: { key: APPROVED_LEGAL_UPDATES_CONFIG_KEY },
+    });
+    const currentList = parseApprovedLegalUpdates(existingConfig?.value);
+    const nextList = currentList.filter(
+      (item) => item.id !== idOrCode && item.sourceCode !== idOrCode,
+    );
+
+    await this.prisma.systemConfig.upsert({
+      where: { key: APPROVED_LEGAL_UPDATES_CONFIG_KEY },
+      update: { value: JSON.stringify(nextList) },
+      create: {
+        key: APPROVED_LEGAL_UPDATES_CONFIG_KEY,
+        value: JSON.stringify(nextList),
+        note: 'Danh sách thông báo cập nhật pháp luật mới đã được Admin phê duyệt phát hành ra Dashboard doanh nghiệp',
+      },
+    });
+
+    return {
+      success: true,
+      totalApproved: nextList.length,
+      message: 'Đã thu hồi thông báo cập nhật pháp luật khỏi Dashboard doanh nghiệp.',
     };
   }
 }

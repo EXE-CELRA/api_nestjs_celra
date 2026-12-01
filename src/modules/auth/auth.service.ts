@@ -470,13 +470,10 @@ export class AuthService {
       throw new NotFoundException('Không tìm thấy người dùng');
     }
 
-    if (dto.email && dto.email.toLowerCase() !== user.email.toLowerCase()) {
-      const existingEmail = await this.prisma.user.findUnique({
-        where: { email: dto.email.toLowerCase() },
-      });
-      if (existingEmail) {
-        throw new BadRequestException('Email này đã được sử dụng bởi tài khoản khác');
-      }
+    if (dto.email && dto.email.trim().toLowerCase() !== user.email.toLowerCase()) {
+      throw new BadRequestException(
+        'Địa chỉ Email đăng nhập là thông tin cố định, không thể thay đổi.',
+      );
     }
 
     const targetName = dto.name;
@@ -487,7 +484,6 @@ export class AuthService {
       data: {
         ...(targetName !== undefined && { name: targetName.trim() }),
         ...(targetPhone !== undefined && { phone: targetPhone.trim() }),
-        ...(dto.email !== undefined && { email: dto.email.trim().toLowerCase() }),
         ...(dto.avatar !== undefined && { avatar: dto.avatar }),
       },
       select: {

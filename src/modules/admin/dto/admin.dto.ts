@@ -1,4 +1,4 @@
-import { IsString, IsNotEmpty, IsEnum, IsNumber, IsOptional, Min } from 'class-validator';
+import { IsString, IsNotEmpty, IsEnum, IsNumber, IsOptional, Min, IsArray, IsIn } from 'class-validator';
 
 export enum EnterpriseStatus {
   ACTIVE = 'ACTIVE',
@@ -126,4 +126,46 @@ export class UpdateDLPLConfigDto {
   @IsString()
   @IsOptional()
   apiUrl?: string;
+}
+
+export class ApproveLegalUpdateDto {
+  @IsIn(['LEGAL_DOCUMENT', 'RULE'])
+  sourceType: 'LEGAL_DOCUMENT' | 'RULE';
+
+  @IsString()
+  @IsNotEmpty()
+  sourceCode: string;
+
+  @IsString()
+  @IsNotEmpty()
+  title: string;
+
+  @IsString()
+  @IsOptional()
+  legalReference?: string;
+
+  @IsString()
+  @IsOptional()
+  issuedBy?: string;
+
+  @IsString()
+  @IsOptional()
+  effectiveDate?: string;
+
+  @IsString()
+  @IsOptional()
+  sourceUrl?: string;
+
+  @IsString()
+  @IsOptional()
+  question?: string;
+
+  @IsArray()
+  @IsString({ each: true })
+  @IsOptional()
+  options?: string[];
+
+  @IsString()
+  @IsOptional()
+  sourceVersion?: string;
 }

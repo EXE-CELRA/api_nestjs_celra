@@ -1,4 +1,9 @@
 import { Injectable, NotFoundException, ForbiddenException, Optional } from '@nestjs/common';
+import {
+  APPROVED_LEGAL_UPDATES_CONFIG_KEY,
+  DEFAULT_LEGAL_UPDATE_OPTIONS,
+  parseApprovedLegalUpdates,
+} from '../../common/constants/legal-docs.constant';
 import { PrismaService } from '../../database/prisma.service';
 import { CreateContextFactDto, UpdateContextFactDto, GenerateChecklistFromFactDto, AcknowledgeLegalUpdateDto } from './dto/context-fact.dto';
 import { ContextGroup, ContextStatus, TaskStatus, Priority, UserRole, WaitingOnRole } from '@prisma/client';
@@ -422,103 +427,54 @@ export class ContextEngineService {
   }
 
   /**
-   * Kéo các văn bản / quy định pháp luật mới được cập nhật từ Cổng Dữ Liệu Pháp Luật hoặc Admin
-   * mà doanh nghiệp hiện tại chưa xác nhận / chưa bỏ qua.
+   * Kéo các thông báo cập nhật pháp luật mới ĐÃ ĐƯỢC ADMIN PHÊ DUYỆT & PHÁT HÀNH
+   * (lưu tại SystemConfig.APPROVED_LEGAL_UPDATES) mà doanh nghiệp hiện tại chưa xác nhận / chưa bỏ qua.
+   * Văn bản DLPL chỉ đồng bộ kho tra cứu nội bộ, tuyệt đối không tự động đẩy lên Dashboard khi Admin chưa duyệt.
    */
   async getPendingLegalUpdates(orgId: string) {
     if (!orgId) {
       return { pendingUpdates: [], totalPending: 0 };
     }
 
-    const [legalDocs, updatedRules, acks] = await Promise.all([
-      this.prisma.legalDocument.findMany({
-        orderBy: { syncedAt: 'desc' },
-        take: 10,
-      }),
-      this.prisma.rule.findMany({
-        orderBy: { updatedAt: 'desc' },
-        take: 10,
+    const [approvedConfig, acks] = await Promise.all([
+      this.prisma.systemConfig.findUnique({
+        where: { key: APPROVED_LEGAL_UPDATES_CONFIG_KEY },
       }),
       this.prisma.orgLegalUpdateAck.findMany({
         where: { organizationId: orgId },
       }),
     ]);
 
+    const approvedUpdates = parseApprovedLegalUpdates(approvedConfig?.value);
     const ackedKeySet = new Set(acks.map((a) => `${a.sourceCode}::${a.sourceVersion}`));
-    const pendingUpdates: Array<{
-      id: string;
-      sourceType: 'LEGAL_DOCUMENT' | 'RULE';
-      sourceCode: string;
-      sourceVersion: string;
-      title: string;
-      legalReference: string;
-      issuedBy: string;
-      effectiveDate: string;
-      sourceUrl?: string;
-      syncedAt: string;
-      question: string;
-      options: string[];
-    }> = [];
 
-    // 1. Văn bản mới đồng bộ từ Cổng Dữ Liệu Pháp Luật (bảng van_ban_phap_luat)
-    for (const doc of legalDocs) {
-      const version = doc.syncedAt.toISOString();
-      if (ackedKeySet.has(`${doc.code}::${version}`)) continue;
-
-      pendingUpdates.push({
-        id: `doc_${doc.id}`,
-        sourceType: 'LEGAL_DOCUMENT',
-        sourceCode: doc.code,
-        sourceVersion: version,
-        title: doc.name,
-        legalReference: `${doc.code} — ${doc.name}`,
-        issuedBy: doc.issuedBy || 'Cổng Dữ Liệu Pháp Luật',
-        effectiveDate: doc.effectiveDate || 'Đang có hiệu lực',
-        sourceUrl: doc.sourceUrl,
-        syncedAt: doc.syncedAt.toISOString(),
-        question: `Doanh nghiệp đã rà soát và áp dụng các yêu cầu của văn bản "${doc.code} — ${doc.name}" vào hồ sơ tuân thủ kỳ hiện tại chưa?`,
-        options: [
-          'Đã hoàn thành / Tuân thủ đầy đủ',
-          'Đang chuẩn bị / Có một phần',
-          'Chưa thực hiện / Chưa có',
-          'Chưa rõ quy định',
-        ],
-      });
-    }
-
-    // 2. Quy tắc được Admin cập nhật phiên bản mới (version !== '1.0' hoặc vừa cập nhật sau khởi tạo)
-    for (const rule of updatedRules) {
-      const isUpgraded =
-        rule.version !== '1.0' ||
-        rule.updatedAt.getTime() - rule.createdAt.getTime() > 5000;
-      if (!isUpgraded) continue;
-
-      const version = `${rule.version}_${rule.updatedAt.toISOString()}`;
-      if (ackedKeySet.has(`${rule.code}::${version}`)) continue;
-
-      pendingUpdates.push({
-        id: `rule_${rule.id}`,
-        sourceType: 'RULE',
-        sourceCode: rule.code,
-        sourceVersion: version,
-        title: rule.title,
-        legalReference: rule.legalReference,
-        issuedBy: `Phiên bản quy tắc ${rule.version}`,
-        effectiveDate: rule.effectiveDate
-          ? new Date(rule.effectiveDate).toLocaleDateString('vi-VN')
-          : 'Đang áp dụng',
-        syncedAt: rule.updatedAt.toISOString(),
-        question: rule.conditionSummary || `Doanh nghiệp đã đáp ứng điều kiện tuân thủ cho "${rule.title}" chưa?`,
-        options: [
-          'Đã hoàn thành / Tuân thủ đầy đủ',
-          'Đang chuẩn bị / Có một phần',
-          'Chưa thực hiện / Chưa có',
-          'Chưa rõ quy định',
-        ],
-      });
-    }
-
-    pendingUpdates.sort((a, b) => new Date(b.syncedAt).getTime() - new Date(a.syncedAt).getTime());
+    const pendingUpdates = approvedUpdates
+      .filter((item) => {
+        if (item.isActive === false) return false;
+        return !ackedKeySet.has(`${item.sourceCode}::${item.sourceVersion}`);
+      })
+      .map((item) => ({
+        id: item.id,
+        sourceType: item.sourceType,
+        sourceCode: item.sourceCode,
+        sourceVersion: item.sourceVersion,
+        title: item.title,
+        legalReference: item.legalReference || `${item.sourceCode} — ${item.title}`,
+        issuedBy: item.issuedBy || 'Cổng Dữ Liệu Pháp Luật',
+        effectiveDate: item.effectiveDate || 'Đang có hiệu lực',
+        sourceUrl: item.sourceUrl,
+        syncedAt: item.approvedAt,
+        approvedAt: item.approvedAt,
+        approvedBy: item.approvedBy || 'Quản trị viên CELRA',
+        question:
+          item.question ||
+          `Doanh nghiệp đã rà soát và áp dụng các yêu cầu của văn bản "${item.sourceCode} — ${item.title}" vào hồ sơ tuân thủ kỳ hiện tại chưa?`,
+        options:
+          Array.isArray(item.options) && item.options.length > 0
+            ? item.options
+            : DEFAULT_LEGAL_UPDATE_OPTIONS,
+      }))
+      .sort((a, b) => new Date(b.syncedAt).getTime() - new Date(a.syncedAt).getTime());
 
     return {
       pendingUpdates,
