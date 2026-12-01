@@ -516,4 +516,271 @@ export class TaskService {
       message: 'Danh mục ngày nghỉ lễ chính thức theo Điều 112 Bộ luật Lao động và quy định quản lý thuế',
     };
   }
+
+  /**
+   * Tổng hợp toàn bộ chỉ số Dashboard tuân thủ tại Backend (Single Source of Truth):
+   * - Loại trừ các nghĩa vụ đã hủy (cancelled) khỏi mẫu số hiệu lực.
+   * - Điểm tuân thủ tuyến tính: Math.round((completedTasks / totalTasks) * 100); trả null nếu totalTasks === 0.
+   * - Nâng mức ưu tiên cao & gắn cảnh báo nguy hiểm cho mọi nghĩa vụ chưa hoàn thành bị quá hạn (kể cả medium/low).
+   * - Phân bổ biểu đồ 4 nhóm không chồng chéo có tổng bằng chính xác totalTasks.
+   */
+  async getDashboardSummary(orgId: string, refDate: Date = new Date()) {
+    const emptyDistribution = [
+      { key: 'completed' as const, label: 'Đã hoàn thành', count: 0, percent: 0, color: '#16a34a' },
+      { key: 'inProgress' as const, label: 'Đang xử lý / Chờ duyệt', count: 0, percent: 0, color: '#2563eb' },
+      { key: 'attentionRequired' as const, label: 'Thiếu thông tin / Cần chuyên gia', count: 0, percent: 0, color: '#f59e0b' },
+      { key: 'overdue' as const, label: 'Quá hạn (Nguy hiểm)', count: 0, percent: 0, color: '#ef4444' },
+    ];
+
+    if (!orgId) {
+      return {
+        hasData: false,
+        totalTasks: 0,
+        cancelledTasks: 0,
+        completedTasks: 0,
+        inProgressTasks: 0,
+        attentionRequiredTasks: 0,
+        overdueTasks: 0,
+        highPriorityTasksCount: 0,
+        escalatedOverdueCount: 0,
+        complianceScore: null as number | null,
+        scoreLabel: 'Chưa có dữ liệu đánh giá',
+        priorityStatusLabel: 'Chưa có nghĩa vụ được theo dõi',
+        highPriorityTasks: [],
+        statusDistribution: emptyDistribution,
+        generatedAt: refDate.toISOString(),
+      };
+    }
+
+    const allTasks = await this.prisma.task.findMany({
+      where: { organizationId: orgId },
+      select: {
+        id: true,
+        code: true,
+        title: true,
+        category: true,
+        legalBasis: true,
+        priority: true,
+        status: true,
+        dueDate: true,
+        assigneeRole: true,
+        assigneeName: true,
+        calculationBasisJson: true,
+      },
+      orderBy: [{ dueDate: 'asc' }, { createdAt: 'desc' }],
+    });
+
+    const activeTasks = allTasks.filter((t) => t.status !== TaskStatus.cancelled);
+    const cancelledTasks = allTasks.length - activeTasks.length;
+    const totalTasks = activeTasks.length;
+
+    if (totalTasks === 0) {
+      return {
+        hasData: false,
+        totalTasks: 0,
+        cancelledTasks,
+        completedTasks: 0,
+        inProgressTasks: 0,
+        attentionRequiredTasks: 0,
+        overdueTasks: 0,
+        highPriorityTasksCount: 0,
+        escalatedOverdueCount: 0,
+        complianceScore: null as number | null,
+        scoreLabel: 'Chưa có dữ liệu đánh giá',
+        priorityStatusLabel: 'Chưa có nghĩa vụ được theo dõi',
+        highPriorityTasks: [],
+        statusDistribution: emptyDistribution,
+        generatedAt: refDate.toISOString(),
+      };
+    }
+
+    const nowMs = refDate.getTime();
+    let completedTasks = 0;
+    let inProgressTasks = 0;
+    let attentionRequiredTasks = 0;
+    let overdueTasks = 0;
+    let escalatedOverdueCount = 0;
+
+    const highPriorityTasks: Array<{
+      id: string;
+      code: string;
+      title: string;
+      category: string;
+      legalBasis: string;
+      status: TaskStatus;
+      priority: 'high' | 'urgent';
+      originalPriority: string;
+      dueDate: string | null;
+      assigneeRole: UserRole;
+      assigneeName: string;
+      isOverdue: boolean;
+      isDanger: boolean;
+      isEscalatedOverdue: boolean;
+      dangerLabel: string | null;
+      daysOverdue: number;
+      daysLeft: number;
+    }> = [];
+
+    for (const task of activeTasks) {
+      const basis = (task.calculationBasisJson as Record<string, unknown>) || {};
+      const customPriority = typeof basis.customPriority === 'string' ? basis.customPriority : null;
+      const effectivePriority = String(customPriority || task.priority || 'medium').toLowerCase();
+      const isCompleted = task.status === TaskStatus.completed;
+
+      if (isCompleted) {
+        completedTasks += 1;
+        continue;
+      }
+
+      const endOfDueDay = task.dueDate ? new Date(task.dueDate) : null;
+      if (endOfDueDay && !Number.isNaN(endOfDueDay.getTime())) {
+        endOfDueDay.setHours(23, 59, 59, 999);
+      }
+
+      const validDueMs =
+        endOfDueDay && !Number.isNaN(endOfDueDay.getTime()) ? endOfDueDay.getTime() : null;
+      const isOverdue = validDueMs !== null && nowMs > validDueMs;
+      const daysOverdue =
+        isOverdue && validDueMs !== null
+          ? Math.max(1, Math.ceil((nowMs - validDueMs) / 86400000))
+          : 0;
+      const daysLeft =
+        !isOverdue && validDueMs !== null
+          ? Math.max(0, Math.ceil((validDueMs - nowMs) / 86400000))
+          : 0;
+
+      // Phân bổ biểu đồ 4 nhóm không chồng chéo (tổng 4 nhóm = totalTasks)
+      if (isOverdue) {
+        overdueTasks += 1;
+      } else if (
+        task.status === TaskStatus.need_info ||
+        task.status === TaskStatus.need_expert
+      ) {
+        attentionRequiredTasks += 1;
+      } else {
+        inProgressTasks += 1;
+      }
+
+      // Đưa vào nhóm ưu tiên cao nếu vốn là high/urgent HOẶC bị quá hạn (bao gồm cả medium/low quá hạn)
+      const isBaseHighOrUrgent =
+        effectivePriority === 'high' ||
+        effectivePriority === 'urgent' ||
+        effectivePriority === 'critical';
+      const isEscalatedOverdue = isOverdue && !isBaseHighOrUrgent;
+
+      if (isBaseHighOrUrgent || isOverdue) {
+        if (isEscalatedOverdue) {
+          escalatedOverdueCount += 1;
+        }
+        const normalizedPriority: 'high' | 'urgent' =
+          effectivePriority === 'urgent' || effectivePriority === 'critical'
+            ? 'urgent'
+            : 'high';
+
+        highPriorityTasks.push({
+          id: task.id,
+          code: task.code,
+          title: task.title,
+          category: task.category,
+          legalBasis: task.legalBasis,
+          status: task.status,
+          priority: normalizedPriority,
+          originalPriority: effectivePriority,
+          dueDate: task.dueDate ? new Date(task.dueDate).toISOString() : null,
+          assigneeRole: task.assigneeRole,
+          assigneeName: task.assigneeName,
+          isOverdue,
+          isDanger: isOverdue,
+          isEscalatedOverdue,
+          dangerLabel: isOverdue
+            ? `Nguy hiểm • Quá hạn ${daysOverdue} ngày`
+            : null,
+          daysOverdue,
+          daysLeft,
+        });
+      }
+    }
+
+    // Sắp xếp ưu tiên xử lý ngay: Quá hạn nặng nhất trước -> Khẩn cấp -> Cao -> Hạn gần nhất
+    highPriorityTasks.sort((a, b) => {
+      if (a.isOverdue !== b.isOverdue) return a.isOverdue ? -1 : 1;
+      if (a.isOverdue && b.isOverdue && a.daysOverdue !== b.daysOverdue) {
+        return b.daysOverdue - a.daysOverdue;
+      }
+      if (a.priority !== b.priority) {
+        return a.priority === 'urgent' ? -1 : 1;
+      }
+      const aDue = a.dueDate ? new Date(a.dueDate).getTime() : Number.MAX_SAFE_INTEGER;
+      const bDue = b.dueDate ? new Date(b.dueDate).getTime() : Number.MAX_SAFE_INTEGER;
+      return aDue - bDue;
+    });
+
+    const complianceScore = Math.round((completedTasks / totalTasks) * 100);
+    const highPriorityTasksCount = highPriorityTasks.length;
+
+    const toPercent = (count: number) => Math.round((count / totalTasks) * 100);
+
+    const statusDistribution = [
+      {
+        key: 'completed' as const,
+        label: 'Đã hoàn thành',
+        count: completedTasks,
+        percent: toPercent(completedTasks),
+        color: '#16a34a',
+      },
+      {
+        key: 'inProgress' as const,
+        label: 'Đang xử lý / Chờ duyệt',
+        count: inProgressTasks,
+        percent: toPercent(inProgressTasks),
+        color: '#2563eb',
+      },
+      {
+        key: 'attentionRequired' as const,
+        label: 'Thiếu thông tin / Cần chuyên gia',
+        count: attentionRequiredTasks,
+        percent: toPercent(attentionRequiredTasks),
+        color: '#f59e0b',
+      },
+      {
+        key: 'overdue' as const,
+        label: 'Quá hạn (Nguy hiểm)',
+        count: overdueTasks,
+        percent: toPercent(overdueTasks),
+        color: '#ef4444',
+      },
+    ];
+
+    const scoreLabel =
+      complianceScore >= 80
+        ? 'Mức độ tuân thủ tốt'
+        : complianceScore >= 50
+          ? 'Đang hoàn thiện nghĩa vụ'
+          : 'Cần đẩy nhanh tiến độ tuân thủ';
+
+    const priorityStatusLabel =
+      overdueTasks > 0
+        ? `Có ${overdueTasks} nghĩa vụ quá hạn nguy hiểm`
+        : highPriorityTasksCount > 0
+          ? 'Cần theo dõi sát sao'
+          : 'Trạng thái an toàn';
+
+    return {
+      hasData: true,
+      totalTasks,
+      cancelledTasks,
+      completedTasks,
+      inProgressTasks,
+      attentionRequiredTasks,
+      overdueTasks,
+      highPriorityTasksCount,
+      escalatedOverdueCount,
+      complianceScore,
+      scoreLabel,
+      priorityStatusLabel,
+      highPriorityTasks,
+      statusDistribution,
+      generatedAt: refDate.toISOString(),
+    };
+  }
 }

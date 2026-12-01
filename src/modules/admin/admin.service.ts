@@ -9,6 +9,7 @@ import {
   UpdatePackageDto,
   TestAIKeyDto,
   UpdateAIConfigDto,
+  ApproveLegalUpdateDto,
 } from './dto/admin.dto';
 import { AdminConfigStore } from './admin-config.store';
 import { AdminDlplService } from './admin-dlpl.service';
@@ -216,6 +217,18 @@ export class AdminService {
 
   getEffectiveDLPLKeyAsync(): Promise<{ apiKey: string; apiUrl: string }> {
     return this.dlplService.getEffectiveDLPLKeyAsync();
+  }
+
+  getApprovedLegalUpdates() {
+    return this.dlplService.getApprovedLegalUpdates();
+  }
+
+  approveLegalUpdate(dto: ApproveLegalUpdateDto, approvedBy?: string) {
+    return this.dlplService.approveLegalUpdate(dto, approvedBy);
+  }
+
+  revokeApprovedLegalUpdate(idOrCode: string) {
+    return this.dlplService.revokeApprovedLegalUpdate(idOrCode);
   }
 
   // ============================================================================

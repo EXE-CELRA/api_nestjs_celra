@@ -96,6 +96,21 @@ export class TaskController {
     });
   }
 
+  @Get('dashboard-summary')
+  @RequirePermission({
+    code: 'task.view',
+    moduleCode: 'task',
+    name: 'Xem nhiệm vụ, checklist, thông báo & lịch tuân thủ',
+    action: 'view',
+  })
+  @ApiHeader({ name: 'x-organization-id', description: 'ID Doanh nghiệp' })
+  @ApiOperation({
+    summary: 'Tổng hợp toàn bộ chỉ số Dashboard tuân thủ (Điểm, Tổng nghĩa vụ, Ưu tiên cao/Quá hạn nguy hiểm, Phân bổ biểu đồ)',
+  })
+  async getDashboardSummary(@ValidatedOrgId() orgId: string) {
+    return this.taskService.getDashboardSummary(orgId);
+  }
+
   @Get('checklists')
   @RequirePermission({
     code: 'task.view',

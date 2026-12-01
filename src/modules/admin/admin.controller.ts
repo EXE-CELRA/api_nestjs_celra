@@ -20,9 +20,11 @@ import {
   UpdateAIConfigDto,
   SyncDLPLCategoryDto,
   UpdateDLPLConfigDto,
+  ApproveLegalUpdateDto,
 } from './dto/admin.dto';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { AdminOnlyGuard } from '../../common/guards/admin-only.guard';
+import { CurrentUser } from '../../common/decorators/current-user.decorator';
 
 @ApiTags('Admin Portal (Super Administrator Only)')
 @ApiBearerAuth()
@@ -100,6 +102,27 @@ export class AdminController {
   @ApiOperation({ summary: 'Xóa API Key Dữ Liệu Pháp Luật tùy chỉnh' })
   async deleteDLPLConfig() {
     return this.adminService.deleteDLPLConfig();
+  }
+
+  @Get('dlpl/approved-updates')
+  @ApiOperation({ summary: 'Lấy danh sách thông báo cập nhật luật đã được Admin phê duyệt phát hành' })
+  async getApprovedLegalUpdates() {
+    return this.adminService.getApprovedLegalUpdates();
+  }
+
+  @Post('dlpl/approve-update')
+  @ApiOperation({ summary: 'Admin phê duyệt và phát hành thông báo cập nhật pháp luật ra Dashboard doanh nghiệp' })
+  async approveLegalUpdate(
+    @Body() dto: ApproveLegalUpdateDto,
+    @CurrentUser('name') adminName?: string,
+  ) {
+    return this.adminService.approveLegalUpdate(dto, adminName);
+  }
+
+  @Delete('dlpl/approved-updates/:id')
+  @ApiOperation({ summary: 'Admin thu hồi thông báo cập nhật pháp luật khỏi Dashboard doanh nghiệp' })
+  async revokeApprovedLegalUpdate(@Param('id') id: string) {
+    return this.adminService.revokeApprovedLegalUpdate(id);
   }
 
   @Get('ai/status')
