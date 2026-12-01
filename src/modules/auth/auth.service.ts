@@ -169,6 +169,7 @@ export class AuthService {
     if (sent) {
       return {
         success: true,
+        emailSent: true,
         message: 'Mã xác thực OTP đã được gửi về email của bạn',
       };
     }
@@ -187,7 +188,9 @@ export class AuthService {
 
     return {
       success: true,
-      message: 'Mã xác thực OTP đã được khởi tạo. Vui lòng kiểm tra hộp thư email của bạn.',
+      emailSent: false,
+      message:
+        'Chưa cấu hình BREVO_API_KEY / BREVO_SENDER_EMAIL trong .env để gửi email thật. Mã OTP đã được in trên console của server Backend.',
     };
   }
 
@@ -560,6 +563,7 @@ export class AuthService {
     if (sent) {
       return {
         success: true,
+        emailSent: true,
         message: 'Mã xác thực OTP đã được gửi về email của bạn',
       };
     }
@@ -578,7 +582,9 @@ export class AuthService {
 
     return {
       success: true,
-      message: 'Mã xác thực OTP đã được khởi tạo. Vui lòng kiểm tra hộp thư email của bạn.',
+      emailSent: false,
+      message:
+        'Chưa cấu hình BREVO_API_KEY / BREVO_SENDER_EMAIL trong .env để gửi email thật. Mã OTP đã được in trên console của server Backend.',
     };
   }
 
@@ -612,9 +618,11 @@ export class AuthService {
 
     await this.prisma.user.update({
       where: { email },
-      data: { passwordHash },
+      data: { passwordHash, mustChangePassword: false },
     });
 
+    // Mở khóa đăng nhập nếu tài khoản từng bị tạm khóa do nhập sai mật khẩu trước đó
+    this.loginAttempts.delete(email);
     // Vô hiệu hóa NGAY LẬP TỨC toàn bộ Token cũ đang sống trên mọi thiết bị của tài khoản này!
     JwtAuthGuard.invalidateUserSessionCache(user.id);
 
