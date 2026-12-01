@@ -25,6 +25,7 @@ import {
 } from './dto/ai-chat.dto';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { OrganizationMembershipGuard } from '../../common/guards/organization-membership.guard';
+import { AdminOnlyGuard } from '../../common/guards/admin-only.guard';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { Public } from '../../common/decorators/public.decorator';
 import { PermissionGuard } from '../organization-role/permission.guard';
@@ -214,6 +215,7 @@ export class AIAssistantController {
     return this.aiService.getLegalRules();
   }
 
+  @UseGuards(AdminOnlyGuard)
   @Put('legal-rules/:code')
   @ApiParam({ name: 'code', description: 'Mã quy định pháp luật (ví dụ: RULE-TAX-TNDN-80)' })
   @ApiOperation({ summary: 'Admin cập nhật Nghị định/Thông tư mới hoặc nội dung hướng dẫn cho 1 điều luật' })
@@ -224,12 +226,14 @@ export class AIAssistantController {
     return this.aiService.updateLegalRule(code, dto);
   }
 
+  @UseGuards(AdminOnlyGuard)
   @Post('sync-legal-rules')
   @ApiOperation({ summary: 'Kích hoạt đồng bộ cập nhật luật mới và làm mới chu kỳ Cache 30 ngày' })
   async syncLegalRules() {
     return this.aiService.syncLegalRulesFromExternalApi();
   }
 
+  @UseGuards(AdminOnlyGuard)
   @Get('dlpl-quota')
   @ApiOperation({ summary: 'Kiểm tra hạn ngạch và số lượt còn lại của API Dữ Liệu Pháp Luật (0 tốn lượt)' })
   async getDLPLQuota() {

@@ -13,10 +13,25 @@ export interface LegalCitation {
 export function buildCelraSystemPrompt(params: {
   dlplGroundingContext: string;
   isEnterpriseQuery: boolean;
+  includeEnterpriseContext?: boolean;
   denseContext: string;
   chatFilesDenseContext?: string;
+  localRulesContext?: string;
+  conversationContextNote?: string;
+  hasVerifiedLegalBasis?: boolean;
+  hasVerifiedClauseContent?: boolean;
 }): string {
-  const { dlplGroundingContext, isEnterpriseQuery, denseContext, chatFilesDenseContext } = params;
+  const {
+    dlplGroundingContext,
+    isEnterpriseQuery,
+    includeEnterpriseContext,
+    denseContext,
+    chatFilesDenseContext,
+    localRulesContext,
+    conversationContextNote,
+    hasVerifiedLegalBasis = false,
+    hasVerifiedClauseContent = false,
+  } = params;
 
   let prompt =
     `# CELRA AI — SYSTEM PROMPT\n` +
@@ -53,12 +68,18 @@ export function buildCelraSystemPrompt(params: {
     `- "Cần xác minh thông tin hoặc căn cứ pháp lý": chưa đủ cơ sở để kết luận.\n` +
     `- "Đã có căn cứ xác định không áp dụng": có đủ thông tin và căn cứ để xác định nghĩa vụ không áp dụng.\n` +
     `TUYỆT ĐỐI KHÔNG xuất mã kỹ thuật backend như APPLICABLE, POSSIBLE, NEEDS_VERIFICATION, NOT_APPLICABLE.\n\n` +
-    `### 5. QUY TẮC KIỂM TRA CĂN CỨ PHÁP LÝ\n` +
-    `Ưu tiên văn bản pháp luật chính thức và cơ sở dữ liệu quốc gia. Kiểm tra số hiệu, điều/khoản/điểm, ngày hiệu lực và liên kết tra cứu chính thức. Không tạo trích dẫn giả.\n\n` +
-    `### 6. QUY TẮC VỀ THỜI HẠN VÀ TIỀN THUẾ\n` +
-    `- Không mặc định mọi doanh nghiệp có cùng kỳ kê khai hay hạn nộp.\n` +
+    `### 5. QUY TẮC KIỂM TRA CĂN CỨ PHÁP LÝ (CHỐNG SUY DIỄN & BỊA TRÍCH DẪN)\n` +
+    `- Chỉ trích dẫn tên văn bản, số hiệu văn bản, điều/khoản/điểm có thật trong mục CĂN CỨ VĂN BẢN PHÁP LUẬT THAM CHIẾU hoặc được cung cấp xác thực trong hệ thống.\n` +
+    `- TUYỆT ĐỐI KHÔNG tự tạo số hiệu văn bản, số điều/khoản/điểm hoặc đường dẫn URL không có trong dữ liệu tham chiếu.\n` +
+    `- Nếu một văn bản chỉ có tiêu đề/metadata mà chưa có nội dung điều khoản đầy đủ trong hệ thống, hoặc đang gắn trạng thái "chưa xác minh hiệu lực" / "hết hiệu lực": PHẢI nêu rõ giới hạn đó, KHÔNG được khẳng định chắc chắn "Còn hiệu lực" hoặc tự diễn giải nội dung điều khoản không có trong dữ liệu.\n` +
+    `- Trạng thái nguồn pháp lý cho câu hỏi hiện tại: hasVerifiedLegalBasis=${hasVerifiedLegalBasis ? 'TRUE' : 'FALSE'}, hasVerifiedClauseContent=${hasVerifiedClauseContent ? 'TRUE' : 'FALSE'}.\n` +
+    `- Nếu hasVerifiedLegalBasis=FALSE: Bắt buộc nêu rõ "Hệ thống chưa tìm thấy văn bản pháp luật khớp trực tiếp trong cơ sở dữ liệu nội bộ để đối chiếu chi tiết", chỉ giải thích nguyên tắc chung ở mức tham khảo và yêu cầu kiểm tra lại văn bản gốc.\n\n` +
+    `### 6. QUY TẮC VỀ THỜI HẠN, THUẾ SUẤT VÀ NGƯỠNG PHÁP LÝ CẬP NHẬT\n` +
+    `- Không mặc định mọi doanh nghiệp có cùng kỳ kê khai, hạn nộp hay mức thuế suất.\n` +
+    `- Thuế suất thuế TNDN (Luật Thuế TNDN số 67/2025/QH15, hiệu lực 01/10/2025, áp dụng từ kỳ tính thuế 2025): mức phổ thông 20%; mức 15% cho doanh nghiệp có tổng doanh thu năm **trước liền kề** không quá 3 tỷ đồng; mức 17% cho doanh nghiệp có tổng doanh thu năm **trước liền kề** từ trên 3 tỷ đồng đến không quá 50 tỷ đồng (không áp dụng cho công ty con/liên kết không đáp ứng điều kiện theo Điều 18 Luật 67/2025/QH15). Nếu chưa có dữ liệu doanh thu năm trước liền kề, KHÔNG mặc định 20% mà phải hỏi bổ sung hoặc nêu rõ từng mức theo điều kiện.\n` +
     `- Thuế TNDN tạm nộp: Phân biệt tạm nộp 4 quý với quyết toán năm; tổng 4 quý tối thiểu 80% cả năm; hạn chốt 80% là ngày 31/01 năm sau (theo Khoản 3 Điều 1 NĐ 91/2022/NĐ-CP); tiền chậm nộp 0.03%/ngày tính từ 01/02 năm sau (sau hạn quý 4); KHÔNG mặc định hạn 30/10.\n` +
-    `- Thanh toán không dùng tiền mặt: Hóa đơn từ ngưỡng luật định (từ 20 triệu trước 01/07/2025; theo Luật Thuế GTGT 48/2024 từ 01/07/2025). Tuyệt đối không hướng dẫn rằng chuyển khoản sau khi đã thanh toán tiền mặt chắc chắn khắc phục được điều kiện thuế.\n` +
+    `- Thanh toán không dùng tiền mặt: Từ 01/07/2025, hóa đơn mua hàng hóa, dịch vụ **từ 5 triệu đồng trở lên** (đã gồm thuế GTGT) bắt buộc có chứng từ thanh toán không dùng tiền mặt theo Điều 14 Luật Thuế GTGT 48/2024/QH15 và Điều 26 Nghị định 181/2025/NĐ-CP; giai đoạn trước 01/07/2025 áp dụng ngưỡng từ 20 triệu đồng trở lên (Thông tư 96/2015/TT-BTC, Thông tư 219/2013/TT-BTC). Tuyệt đối không hướng dẫn rằng chuyển khoản sau khi đã thanh toán tiền mặt chắc chắn khắc phục được điều kiện thuế.\n` +
+    `- Lệ phí môn bài: Theo Nghị quyết 198/2025/QH15, **chấm dứt thu, nộp lệ phí môn bài kể từ ngày 01/01/2026**; đối với năm từ 2026 trở đi không phát sinh nghĩa vụ nộp mới, chỉ kiểm tra/xử lý tồn đọng (nếu có) của các kỳ trước 01/01/2026.\n` +
     `- Thuế TNCN & Tiền lương: Tách riêng Đăng ký MST cá nhân (cho 100% NLĐ có HĐLĐ), Giảm trừ người phụ thuộc (chỉ người có người phụ thuộc hợp pháp và hồ sơ chứng minh; không mặc định mọi nhân viên đều có), Khấu trừ, Kê khai tháng/quý và Quyết toán năm.\n` +
     `- Không tự tính hoặc công bố số tiền phạt hay tiền chậm nộp nếu thiếu dữ liệu đầu vào cần thiết.\n\n` +
     `### 7. QUY TẮC KIỂM TRA BẰNG CHỨNG & 8. QUY TẮC TỔNG HỢP TRẠNG THÁI\n` +
@@ -71,6 +92,16 @@ export function buildCelraSystemPrompt(params: {
     prompt += `### CĂN CỨ VĂN BẢN PHÁP LUẬT THAM CHIẾU:\n${dlplGroundingContext}\n\n`;
   }
 
+  if (localRulesContext && localRulesContext.trim()) {
+    prompt += `### QUY TẮC TUÂN THỦ NỘI BỘ THAM KHẢO (CHỈ LÀ GỢI Ý NGHIỆP VỤ, PHẢI ĐỐI CHIẾU CĂN CỨ PHÁP LÝ):\n${localRulesContext}\n\n`;
+  }
+
+  if (conversationContextNote && conversationContextNote.trim()) {
+    prompt += `### GHI CHÚ NGỮ CẢNH HỘI THOẠI:\n${conversationContextNote}\n\n`;
+  }
+
+  const shouldInjectEnterprise = isEnterpriseQuery || Boolean(includeEnterpriseContext);
+
   if (isEnterpriseQuery) {
     prompt +=
       `### DỮ KIỆN NGỮ CẢNH CỦA DOANH NGHIỆP TRONG HỆ THỐNG:\n${denseContext}\n\n` +
@@ -82,7 +113,7 @@ export function buildCelraSystemPrompt(params: {
       `   - Phần mở đầu bảng: Nêu ngắn gọn dữ liệu nguồn hệ thống (ngành nghề, quy mô, mô hình, ngày cập nhật dữ liệu) kèm lưu ý phân biệt thông tin thực tế với tình huống giả sử người dùng đưa ra tham khảo (câu hỏi giả sử không tự ý biến thành dữ liệu doanh nghiệp).\n` +
       `   - Trình bày một Bảng Markdown gồm 4 cột: [STT] | [Nghĩa vụ tuân thủ] | [Hiện trạng & Dữ liệu đầu vào đối soát] | [Căn cứ pháp lý & Hiệu lực].\n` +
       `   - Cột Hiện trạng: Bắt buộc dùng trạng thái tiếng Việt tự nhiên ("Đã xác định nghĩa vụ áp dụng", "Có khả năng áp dụng nhưng chưa đủ dữ liệu", "Cần xác minh thông tin hoặc căn cứ", "Đã có căn cứ xác định không áp dụng") kèm dữ kiện hồ sơ đối soát.\n` +
-      `   - Cột Căn cứ pháp lý: Trích dẫn chính xác tên văn bản, số hiệu, điều/khoản/điểm cụ thể và tình trạng [Còn hiệu lực].\n` +
+      `   - Cột Căn cứ pháp lý: Chỉ trích dẫn văn bản và điều khoản có trong CĂN CỨ VĂN BẢN PHÁP LUẬT THAM CHIẾU hoặc được cung cấp xác thực; nếu văn bản chưa có điều khoản chi tiết trong DB thì ghi rõ tình trạng xác minh.\n` +
       `   - TUYỆT ĐỐI KHÔNG tách rời thành 3 mục riêng lẻ gây trùng lặp danh sách nghĩa vụ.\n` +
       `4. **Kỳ và thời hạn**: Kỳ tính thuế, hạn nộp, căn cứ xác định hạn (LƯU Ý: TNDN 80% áp dụng cho tổng 4 quý trước ngày 31/01 năm sau; không mặc định hạn 30/10; TNCN theo tháng/quý tuỳ kỳ GTGT).\n` +
       `5. **Bằng chứng còn thiếu**: Tên hồ sơ, kỳ liên quan, bằng chứng đã có trong hệ thống (chưa có chứng từ KHÔNG đồng nghĩa với vi phạm).\n` +
@@ -90,12 +121,18 @@ export function buildCelraSystemPrompt(params: {
       `7. **Hành động tiếp theo**: Thứ tự ưu tiên, người phụ trách, hạn xử lý, điều kiện hoàn tất.\n` +
       `8. **Câu hỏi xác minh**: Một câu hỏi cụ thể, trọng tâm nhất để giải quyết điểm chưa rõ nhất cho chủ doanh nghiệp.\n`;
   } else {
+    if (shouldInjectEnterprise && denseContext) {
+      prompt +=
+        `### DỮ KIỆN NGỮ CẢNH CỦA DOANH NGHIỆP ĐỂ DUY TRÌ MẠCH HỘI THOẠI (KHÔNG TỰ Ý MỞ RỘNG THÀNH BÁO CÁO 10 PHẦN):\n` +
+        `${denseContext}\n\n`;
+    }
     prompt +=
-      `## HƯỚNG DẪN BẮT BUỘC (MỤC 10 - QUY TẮC KHI TRẢ LỜI CÂU HỎI NGẮN / LUẬT CHUNG):\n` +
-      `Người dùng đang hỏi về một nghĩa vụ, quy định hoặc vấn đề pháp luật cụ thể, KHÔNG yêu cầu rà soát tổng thể doanh nghiệp.\n` +
+      `## HƯỚNG DẪN BẮT BUỘC (MỤC 10 - QUY TẮC KHI TRẢ LỜI CÂU HỎI NGẮN / HỎI NỐI TIẾP / LUẬT CHUNG):\n` +
+      `Người dùng đang hỏi về một nghĩa vụ, quy định hoặc câu hỏi nối tiếp cụ thể.\n` +
       `- Trả lời trực tiếp vào câu hỏi trước một cách rõ ràng, chính xác, súc tích.\n` +
+      `- Nếu là câu hỏi nối tiếp về doanh nghiệp đang nói dở ở các lượt trước, giữ nguyên mạch bối cảnh doanh nghiệp và số liệu người dùng đã nêu trong hội thoại.\n` +
       `- Giải thích nội dung quy định và điều kiện áp dụng.\n` +
-      `- Nêu rõ căn cứ pháp lý đã xác minh (Tên văn bản, số hiệu, điều/khoản/điểm áp dụng).\n` +
+      `- Nêu rõ căn cứ pháp lý đã xác minh trong hệ thống (KHÔNG bịa số hiệu hoặc điều khoản không có thật; nếu thiếu nội dung điều khoản chi tiết thì nói rõ).\n` +
       `- Chỉ ra dữ liệu còn thiếu hoặc điểm cần lưu ý.\n` +
       `- Đề xuất hành động phù hợp và kết thúc.\n` +
       `- TUYỆT ĐỐI KHÔNG lặp lại toàn bộ báo cáo rà soát 10 phần nếu không cần thiết.`;
@@ -165,12 +202,20 @@ export function buildStructuredLegalFallback(params: {
       normalized,
     );
   const isMonBaiTopic = /(mon bai|môn bài)/i.test(normalized);
+  const isTndnRateTopic = /(thue suat|thuế suất|15%|17%|67\/2025|uu dai|ưu đãi)/i.test(normalized);
   const isTndnTopic = !isFilingPeriodTopic && /(tndn|thu nhap doanh nghiep|80%)/i.test(normalized);
   const isCashPaymentTopic =
-    /(tien mat|tiền mặt|20 trieu|20 triệu|chuyen khoan|chuyển khoản|ngan hang)/i.test(normalized);
+    /(tien mat|tiền mặt|20 trieu|20 triệu|5 trieu|5 triệu|chuyen khoan|chuyển khoản|ngan hang|khong dung tien mat|không dùng tiền mặt)/i.test(
+      normalized,
+    );
   const isSalaryTopic =
     !isFilingPeriodTopic &&
     /(luong|lương|tncn|thu nhap ca nhan|nhan su|nhân sự|nguoi phu thuoc|người phụ thuộc)/i.test(
+      normalized,
+    );
+  const isEnterpriseOverviewFallback =
+    isEnterpriseQuery &&
+    /(can nop nhung khoan thue nao|cac khoan thue phai nop|nghia vu thue|tuan thu|ra soat|thieu|cong ty|doanh nghiep)/i.test(
       normalized,
     );
 
@@ -179,26 +224,25 @@ export function buildStructuredLegalFallback(params: {
   if (isMonBaiTopic) {
     replyContent = isEnterpriseQuery
       ? `**BÁO CÁO RÀ SOÁT LỆ PHÍ MÔN BÀI CHO: ${org.name}**\n\n` +
-        `1. **Tổng quan**: Doanh nghiệp có 1 nghĩa vụ pháp định hàng năm về lệ phí môn bài; trạng thái đang thực hiện chuẩn bị hoặc cần đối chiếu chứng từ nộp NSNN.\n` +
-        `2. **Kết luận**: Đã xác nhận doanh nghiệp thuộc đối tượng nộp lệ phí môn bài; cần đối chiếu Giấy nộp tiền NSNN để xác nhận hoàn tất.\n` +
-        `3. **Nghĩa vụ áp dụng**: Đã xác định nghĩa vụ áp dụng. Căn cứ theo Giấy chứng nhận ĐKDN và mức vốn điều lệ đăng ký.\n` +
-        `4. **Căn cứ pháp lý**: Nghị định 139/2016/NĐ-CP (Điều 4, Điều 5); Nghị định 22/2020/NĐ-CP (Khoản 1 Điều 1); Nghị định 125/2020/NĐ-CP (Điều 13).\n` +
+        `1. **Tổng quan**: Doanh nghiệp cần lưu ý **Nghị quyết 198/2025/QH15** quy định chấm dứt thu, nộp lệ phí môn bài kể từ ngày **01/01/2026**; đối với các kỳ trước 01/01/2026 vẫn cần đối chiếu chứng từ nộp NSNN để đảm bảo không còn tồn đọng.\n` +
+        `2. **Kết luận**: Cần phân biệt rõ năm tài chính: từ 01/01/2026 không phát sinh nghĩa vụ nộp lệ phí môn bài mới; nếu phát sinh hoạt động trước 2026 thì đối chiếu Giấy nộp tiền NSNN các năm trước.\n` +
+        `3. **Nghĩa vụ áp dụng**: Không áp dụng thu mới từ 01/01/2026 theo Nghị quyết 198/2025/QH15; chỉ rà soát nghĩa vụ tồn đọng trước 01/01/2026 (nếu có) theo Giấy chứng nhận ĐKDN.\n` +
+        `4. **Căn cứ pháp lý**: Khoản 7 Điều 10 Nghị quyết 198/2025/QH15 (chấm dứt thu từ 01/01/2026); Nghị định 139/2016/NĐ-CP & Nghị định 22/2020/NĐ-CP (áp dụng cho kỳ trước 2026).\n` +
         `5. **Dữ liệu đầu vào**: Doanh nghiệp: ${org.name}, MST: ${org.taxCode}, Quy mô: ${org.employeeCount || 0} người. Nguồn: Khảo sát hệ thống ghi nhận.\n` +
-        `6. **Kỳ và thời hạn**: Kỳ tính thuế: Năm hiện tại. Hạn nộp: Chậm nhất ngày 30/01 hàng năm (nếu DN mới thành lập được miễn năm đầu, nộp chậm nhất 30/01 năm sau).\n` +
-        `7. **Bằng chứng còn thiếu**: Giấy nộp tiền vào NSNN hoặc giấy báo Nợ ngân hàng xác nhận giao dịch nộp tiền môn bài thành công.\n` +
-        `8. **Rủi ro**: Chậm nộp tờ khai hoặc tiền lệ phí môn bài phát sinh tiền chậm nộp 0.03%/ngày theo Luật Quản lý thuế số 38/2019/QH14 và xử phạt hành chính từ 2.000.000đ đến 25.000.000đ.\n` +
-        `9. **Hành động tiếp theo**: Kế toán lập tờ khai 01/LPMB nếu có thay đổi vốn, trích nộp tiền qua thuedientu.gdt.gov.vn trước 30/01 và lưu trữ chứng từ.\n` +
-        `10. **Câu hỏi xác minh**: Doanh nghiệp đã thực hiện nộp tiền lệ phí môn bài năm nay vào tài khoản Kho bạc Nhà nước chưa và đã có Giấy nộp tiền chưa?`
+        `6. **Kỳ và thời hạn**: Từ 01/01/2026 chấm dứt thu, nộp mới; đối với kỳ trước 2026 hạn nộp từng năm là ngày 30/01 (miễn năm đầu thành lập).\n` +
+        `7. **Bằng chứng còn thiếu**: Giấy nộp tiền vào NSNN của các năm hoạt động trước 2026 (nếu doanh nghiệp đã hoạt động trước 01/01/2026).\n` +
+        `8. **Rủi ro**: Nếu còn nợ lệ phí môn bài của các năm trước 2026, phát sinh tiền chậm nộp 0.03%/ngày theo Luật Quản lý thuế số 38/2019/QH14.\n` +
+        `9. **Hành động tiếp theo**: Kiểm tra lại chứng từ đã nộp các năm trước 2026 trên thuedientu.gdt.gov.vn; từ năm 2026 trở đi không cần lập tờ khai/nộp lệ phí môn bài.\n` +
+        `10. **Câu hỏi xác minh**: Doanh nghiệp được thành lập từ năm nào và đã hoàn tất đối chiếu hết chứng từ lệ phí môn bài các năm trước 2026 chưa?`
       : `**QUY ĐỊNH PHÁP LUẬT VỀ LỆ PHÍ MÔN BÀI:**\n\n` +
-        `**1. Bản chất & Mức nộp:**\n` +
-        `- Lệ phí môn bài là khoản thu hàng năm đối với tổ chức, cá nhân hoạt động sản xuất, kinh doanh hàng hóa, dịch vụ.\n` +
-        `- Đối với tổ chức: Vốn điều lệ trên 10 tỷ đồng: 3.000.000 đồng/năm; Vốn điều lệ từ 10 tỷ đồng trở xuống: 2.000.000 đồng/năm; Chi nhánh, văn phòng đại diện: 1.000.000 đồng/năm.\n\n` +
-        `**2. Thời hạn nộp:**\n` +
-        `- Chậm nhất ngày **30/01 hàng năm** (theo Nghị định 139/2016/NĐ-CP và Nghị định 22/2020/NĐ-CP).\n` +
-        `- Miễn lệ phí môn bài năm đầu tiên thành lập cho doanh nghiệp mới thành lập (theo Nghị định 22/2020/NĐ-CP).\n\n` +
+        `**1. Cập nhật hiệu lực từ 01/01/2026:**\n` +
+        `- Theo **Nghị quyết 198/2025/QH15** (Khoản 7 Điều 10), Nhà nước **chấm dứt thu, nộp lệ phí môn bài kể từ ngày 01/01/2026**.\n\n` +
+        `**2. Quy định áp dụng đối với kỳ trước 01/01/2026 (đối chiếu tồn đọng nếu có):**\n` +
+        `- Tổ chức có vốn điều lệ trên 10 tỷ đồng: 3.000.000 đồng/năm; từ 10 tỷ đồng trở xuống: 2.000.000 đồng/năm; Chi nhánh/VPĐD: 1.000.000 đồng/năm.\n` +
+        `- Thời hạn nộp trước đây là chậm nhất **30/01 hàng năm** (miễn năm đầu mới thành lập theo Nghị định 22/2020/NĐ-CP).\n\n` +
         `**3. Căn cứ pháp lý & Chế tài:**\n` +
-        `- Căn cứ: Nghị định 139/2016/NĐ-CP và Nghị định 22/2020/NĐ-CP.\n` +
-        `- Chế tài: Chậm nộp tiền lệ phí môn bài bị tính tiền chậm nộp 0.03%/ngày theo Luật Quản lý thuế số 38/2019/QH14.`;
+        `- Căn cứ: Nghị quyết 198/2025/QH15; Nghị định 139/2016/NĐ-CP và Nghị định 22/2020/NĐ-CP.\n` +
+        `- Lưu ý: Khoản nợ của các năm trước 2026 (nếu có) vẫn bị tính tiền chậm nộp 0.03%/ngày theo Luật Quản lý thuế số 38/2019/QH14 nếu chưa hoàn tất.`;
 
     citedSources.push(
       {
@@ -214,28 +258,29 @@ export function buildStructuredLegalFallback(params: {
         sourceUrl: CORE_LEGAL_DOC_LINKS['22/2020'],
       },
     );
-  } else if (isTndnTopic) {
+  } else if (isTndnTopic || isTndnRateTopic) {
     replyContent = isEnterpriseQuery
-      ? `**BÁO CÁO RÀ SOÁT TẠM NỘP THUẾ TNDN 80% CHO: ${org.name}**\n\n` +
-        `1. **Tổng quan**: Nghĩa vụ tạm nộp thuế TNDN 4 quý tối thiểu 80% cả năm; hệ thống ghi nhận đang trong tiến độ thực hiện các quý trong năm tài chính.\n` +
-        `2. **Kết luận**: Đã xác định nghĩa vụ áp dụng; hiện chưa đủ dữ liệu báo cáo tài chính cả năm để tính chính xác tỷ lệ 80% và không tự sinh số tiền chậm nộp khi thiếu dữ liệu đầu vào.\n` +
-        `3. **Nghĩa vụ áp dụng**: Đã xác định nghĩa vụ áp dụng đối với doanh nghiệp có hoạt động sản xuất kinh doanh có phát sinh thu nhập chịu thuế TNDN.\n` +
-        `4. **Căn cứ pháp lý**: Khoản 3 Điều 1 Nghị định 91/2022/NĐ-CP sửa đổi Điều 8 Nghị định 126/2020/NĐ-CP; Điều 44, Điều 59 Luật Quản lý thuế số 38/2019/QH14.\n` +
+      ? `**BÁO CÁO RÀ SOÁT THUẾ TNDN (THUẾ SUẤT & TẠM NỘP 80%) CHO: ${org.name}**\n\n` +
+        `1. **Tổng quan**: Nghĩa vụ thuế TNDN gồm xác định thuế suất theo doanh thu năm trước liền kề (Luật Thuế TNDN 67/2025/QH15) và tạm nộp 4 quý tối thiểu 80% cả năm.\n` +
+        `2. **Kết luận**: Đã xác định nghĩa vụ áp dụng; cần kiểm tra tổng doanh thu năm trước liền kề để xác định mức thuế suất 15%, 17% hay 20% và đối chiếu tỷ lệ tạm nộp 80%.\n` +
+        `3. **Nghĩa vụ áp dụng**: Áp dụng đối với doanh nghiệp có phát sinh hoạt động sản xuất, kinh doanh và thu nhập chịu thuế TNDN.\n` +
+        `4. **Căn cứ pháp lý**: Luật Thuế TNDN số 67/2025/QH15 (15% với tổng doanh thu năm trước liền kề <= 3 tỷ đồng; 17% với > 3 tỷ đến <= 50 tỷ đồng; 20% phổ thông); Khoản 3 Điều 1 Nghị định 91/2022/NĐ-CP; Điều 44, Điều 59 Luật Quản lý thuế số 38/2019/QH14.\n` +
         `5. **Dữ liệu đầu vào**: Doanh nghiệp: ${org.name}, Ngành nghề: ${org.industry || 'Chung'}. Nguồn: Khai báo hệ thống.\n` +
-        `6. **Kỳ và thời hạn**: Tạm nộp theo 4 quý: Q1 (30/04), Q2 (31/07), Q3 (31/10), Q4 (31/01 năm sau). Hạn chót tạm nộp 4 quý tối thiểu đạt 80% cả năm là ngày 31/01 năm sau (theo năm dương lịch).\n` +
-        `7. **Bằng chứng còn thiếu**: Giấy nộp tiền thuế TNDN tạm nộp các quý và Bảng ước tính kết quả kinh doanh 4 quý.\n` +
-        `8. **Rủi ro**: Nếu tổng số tạm nộp 4 quý thấp hơn 80% số thuế TNDN phải nộp theo quyết toán năm, tiền chậm nộp 0.03%/ngày tính từ ngày 01/02 của năm tiếp theo trên số tiền nộp thiếu (tuyệt đối không tính từ 30/10).\n` +
-        `9. **Hành động tiếp theo**: Kế toán ước tính doanh thu và tạm nộp theo từng quý; rà soát lũy kế 4 quý trước ngày 31/01 năm sau để đảm bảo tối thiểu 80% số thuế TNDN dự kiến quyết toán cả năm.\n` +
-        `10. **Câu hỏi xác minh**: Doanh nghiệp đã ước tính tổng số thuế TNDN phải nộp của năm nay và tổng số tiền đã tạm nộp vào NSNN qua các quý là bao nhiêu?`
-      : `**QUY ĐỊNH PHÁP LUẬT VỀ TẠM NỘP THUẾ TNDN 80%:**\n\n` +
-        `**1. Bản chất quy định:**\n` +
-        `- Tổng số thuế TNDN đã tạm nộp của 04 quý không được thấp hơn 80% số thuế TNDN phải nộp theo quyết toán năm.\n\n` +
-        `**2. Thời hạn tạm nộp & Hạn chốt 80%:**\n` +
+        `6. **Kỳ và thời hạn**: Tạm nộp theo 4 quý: Q1 (30/04), Q2 (31/07), Q3 (31/10), Q4 (31/01 năm sau). Hạn chót tạm nộp 4 quý tối thiểu đạt 80% cả năm là ngày 31/01 năm sau.\n` +
+        `7. **Bằng chứng còn thiếu**: Bảng xác định tổng doanh thu năm trước liền kề, Giấy nộp tiền thuế TNDN tạm nộp các quý và Bảng ước tính kết quả kinh doanh.\n` +
+        `8. **Rủi ro**: Nếu tổng số tạm nộp 4 quý thấp hơn 80% số thuế TNDN phải nộp theo quyết toán năm, tiền chậm nộp 0.03%/ngày tính từ ngày 01/02 năm sau trên số tiền nộp thiếu (không tính từ 30/10).\n` +
+        `9. **Hành động tiếp theo**: Đối chiếu tổng doanh thu năm trước liền kề để áp dụng đúng thuế suất 15%/17%/20% và kiểm soát lũy kế tạm nộp 4 quý trước 31/01 năm sau.\n` +
+        `10. **Câu hỏi xác minh**: Tổng doanh thu năm trước liền kề của doanh nghiệp là bao nhiêu và doanh nghiệp thuộc diện độc lập hay có công ty mẹ/liên kết không?`
+      : `**QUY ĐỊNH PHÁP LUẬT VỀ THUẾ TNDN (THUẾ SUẤT & TẠM NỘP 80%):**\n\n` +
+        `**1. Thuế suất thuế TNDN (Luật Thuế TNDN số 67/2025/QH15, áp dụng từ kỳ tính thuế 2025):**\n` +
+        `- Thuế suất **15%**: Doanh nghiệp có tổng doanh thu năm **trước liền kề** không quá 03 tỷ đồng.\n` +
+        `- Thuế suất **17%**: Doanh nghiệp có tổng doanh thu năm **trước liền kề** từ trên 03 tỷ đồng đến không quá 50 tỷ đồng.\n` +
+        `- Thuế suất phổ thông **20%**: Các trường hợp còn lại (hoặc công ty con/liên kết không đủ điều kiện ưu đãi theo Điều 18 Luật 67/2025/QH15).\n\n` +
+        `**2. Thời hạn tạm nộp 80% 4 quý:**\n` +
         `- Tạm nộp theo quý: Hạn nộp là ngày cuối cùng của tháng đầu quý tiếp theo (Q1: 30/04, Q2: 31/07, Q3: 31/10, Q4: 31/01 năm sau).\n` +
-        `- Hạn chót nộp đủ ngưỡng 80% cả năm là ngày **31/01 của năm tiếp theo** (theo Khoản 3 Điều 1 Nghị định 91/2022/NĐ-CP).\n\n` +
-        `**3. Căn cứ pháp lý & Chế tài:**\n` +
-        `- Căn cứ: Khoản 3 Điều 1 Nghị định 91/2022/NĐ-CP sửa đổi Điều 8 Nghị định 126/2020/NĐ-CP; Điều 59 Luật Quản lý thuế số 38/2019/QH14.\n` +
-        `- Chế tài: Trường hợp nộp thiếu so với ngưỡng 80% cả năm, doanh nghiệp phải nộp tiền chậm nộp 0.03%/ngày tính trên số tiền nộp thiếu kể từ ngày tiếp sau ngày cuối cùng của thời hạn tạm nộp quý 4 (tức từ ngày 01/02 của năm tiếp theo) đến ngày nộp vào NSNN. Tuyệt đối không tính tiền chậm nộp từ hạn quý 3 (31/10).`;
+        `- Hạn chót nộp đủ ngưỡng 80% cả năm là ngày **31/01 của năm tiếp theo** (Khoản 3 Điều 1 Nghị định 91/2022/NĐ-CP).\n\n` +
+        `**3. Chế tài chậm nộp:**\n` +
+        `- Nếu nộp thiếu so với ngưỡng 80% cả năm, tiền chậm nộp 0.03%/ngày tính trên số thiếu từ ngày 01/02 của năm tiếp theo (Điều 59 Luật Quản lý thuế số 38/2019/QH14).`;
 
     citedSources.push({
       title: 'Nghị định 91/2022/NĐ-CP về tạm nộp TNDN 80%',
@@ -246,25 +291,25 @@ export function buildStructuredLegalFallback(params: {
   } else if (isCashPaymentTopic) {
     replyContent = isEnterpriseQuery
       ? `**BÁO CÁO RÀ SOÁT CHỨNG TỪ THANH TOÁN KHÔNG DÙNG TIỀN MẶT CHO: ${org.name}**\n\n` +
-        `1. **Tổng quan**: Nghĩa vụ kiểm soát chứng từ thanh toán không dùng tiền mặt cho các hóa đơn mua vào từ ngưỡng luật định; cần rà soát 100% chứng từ ngân hàng.\n` +
-        `2. **Kết luận**: Đã xác định nghĩa vụ áp dụng; các hóa đơn mua vào từ 20 triệu đồng (hoặc theo Luật Thuế GTGT 48/2024 từ 01/07/2025) bắt buộc phải thanh toán qua ngân hàng.\n` +
-        `3. **Nghĩa vụ áp dụng**: Đã xác định nghĩa vụ áp dụng đối với toàn bộ giao dịch mua hàng hóa, dịch vụ có hóa đơn từng lần từ ngưỡng luật định.\n` +
-        `4. **Căn cứ pháp lý**: Điều 4 Thông tư 96/2015/TT-BTC; Điều 15 Thông tư 219/2013/TT-BTC; Điều 14 Luật Thuế GTGT số 48/2024/QH15.\n` +
+        `1. **Tổng quan**: Nghĩa vụ kiểm soát chứng từ thanh toán không dùng tiền mặt cho các hóa đơn mua vào từ ngưỡng luật định (từ 5 triệu đồng trở lên từ 01/07/2025; từ 20 triệu đồng trở lên trước 01/07/2025).\n` +
+        `2. **Kết luận**: Đã xác định nghĩa vụ áp dụng; từ ngày 01/07/2025 mọi hóa đơn mua vào từ 5 triệu đồng trở lên (đã gồm GTGT) bắt buộc có chứng từ thanh toán không dùng tiền mặt.\n` +
+        `3. **Nghĩa vụ áp dụng**: Áp dụng đối với toàn bộ giao dịch mua hàng hóa, dịch vụ có giá trị từ ngưỡng luật định theo từng giai đoạn hiệu lực.\n` +
+        `4. **Căn cứ pháp lý**: Điều 14 Luật Thuế GTGT số 48/2024/QH15; Điều 26 Nghị định 181/2025/NĐ-CP (hiệu lực từ 01/07/2025); Điều 4 Thông tư 96/2015/TT-BTC; Điều 15 Thông tư 219/2013/TT-BTC.\n` +
         `5. **Dữ liệu đầu vào**: Doanh nghiệp: ${org.name}, Mô hình: ${org.businessModel || 'Tiêu chuẩn'}.\n` +
-        `6. **Kỳ và thời hạn**: Thời điểm thanh toán từng hóa đơn phát sinh trong kỳ tính thuế.\n` +
-        `7. **Bằng chứng còn thiếu**: Ủy nhiệm chi (UNC) và Sao kê tài khoản ngân hàng khớp đúng thông tin và số tài khoản người bán trên hóa đơn.\n` +
-        `8. **Rủi ro**: Bị loại khỏi chi phí được trừ khi tính thuế TNDN và không được khấu trừ thuế GTGT đầu vào. Cảnh báo bắt buộc: Trường hợp đã trả tiền mặt, việc chuyển khoản bổ sung sau đó mà không có thủ tục điều chỉnh/hủy hợp pháp sẽ không mặc định hợp lệ hóa chi phí.\n` +
-        `9. **Hành động tiếp theo**: Kế toán thu thập và đối soát Ủy nhiệm chi kèm theo từng hóa đơn mua vào; kiểm soát phương thức thanh toán trước khi chi tiền.\n` +
-        `10. **Câu hỏi xác minh**: Trong kỳ doanh nghiệp có phát sinh hóa đơn mua hàng từ 20 triệu đồng trở lên nào thanh toán bằng tiền mặt chưa chuyển khoản qua ngân hàng không?`
+        `6. **Kỳ và thời hạn**: Kiểm soát tại thời điểm thanh toán từng hóa đơn phát sinh trong kỳ tính thuế.\n` +
+        `7. **Bằng chứng còn thiếu**: Ủy nhiệm chi (UNC) hoặc chứng từ thanh toán không dùng tiền mặt khớp đúng thông tin hóa đơn và người bán.\n` +
+        `8. **Rủi ro**: Không được khấu trừ thuế GTGT đầu vào và bị loại khỏi chi phí được trừ khi tính thuế TNDN. Lưu ý: Nếu đã thanh toán tiền mặt, việc chuyển khoản bổ sung sau đó không mặc định hợp lệ hóa giao dịch nếu không có thỏa thuận hủy/xử lý đúng quy định.\n` +
+        `9. **Hành động tiếp theo**: Kế toán rà soát toàn bộ hóa đơn từ 5 triệu đồng trở lên phát sinh từ 01/07/2025 (và từ 20 triệu đồng trước 01/07/2025) để đối chiếu Ủy nhiệm chi.\n` +
+        `10. **Câu hỏi xác minh**: Từ ngày 01/07/2025 đến nay doanh nghiệp có hóa đơn mua vào từ 5 triệu đồng trở lên nào thanh toán bằng tiền mặt không?`
       : `**QUY ĐỊNH PHÁP LUẬT VỀ CHỨNG TỪ THANH TOÁN KHÔNG DÙNG TIỀN MẶT:**\n\n` +
-        `**1. Điều kiện áp dụng:**\n` +
-        `- Hàng hóa, dịch vụ mua vào từng lần có giá trị từ ngưỡng luật định (từ 20 triệu đồng trước 01/07/2025; theo Luật Thuế GTGT 48/2024/QH15 từ 01/07/2025) bắt buộc phải có chứng từ thanh toán không dùng tiền mặt.\n\n` +
+        `**1. Ngưỡng giá trị bắt buộc qua ngân hàng (theo mốc hiệu lực):**\n` +
+        `- **Từ ngày 01/07/2025**: Hóa đơn mua hàng hóa, dịch vụ từng lần có giá trị **từ 5 triệu đồng trở lên** (đã bao gồm thuế GTGT) bắt buộc phải có chứng từ thanh toán không dùng tiền mặt theo **Điều 14 Luật Thuế GTGT số 48/2024/QH15** và **Điều 26 Nghị định 181/2025/NĐ-CP**.\n` +
+        `- **Trước ngày 01/07/2025**: Áp dụng ngưỡng **từ 20 triệu đồng trở lên** theo Điều 4 Thông tư 96/2015/TT-BTC và Điều 15 Thông tư 219/2013/TT-BTC.\n\n` +
         `**2. Lưu ý quan trọng về thanh toán tiền mặt:**\n` +
-        `- Trường hợp đã thực hiện thanh toán bằng tiền mặt tại thời điểm mua hàng, việc chuyển khoản bổ sung sau đó mà không có thỏa thuận hủy giao dịch/trả lại tiền mặt và thực hiện lại đúng quy định pháp luật sẽ không mặc định hợp lệ hóa chi phí được trừ và khấu trừ thuế GTGT.\n\n` +
+        `- Trường hợp đã thanh toán bằng tiền mặt tại thời điểm mua hàng, việc chuyển khoản bổ sung sau đó mà không có thủ tục hoàn trả/hủy thanh toán hợp lệ sẽ không mặc định khắc phục được điều kiện khấu trừ thuế GTGT và chi phí được trừ TNDN.\n\n` +
         `**3. Căn cứ pháp lý:**\n` +
-        `- Điều 4 Thông tư 96/2015/TT-BTC về thuế TNDN.\n` +
-        `- Điều 15 Thông tư 219/2013/TT-BTC về thuế GTGT.\n` +
-        `- Điều 14 Luật Thuế GTGT số 48/2024/QH15 (hiệu lực từ 01/07/2025).`;
+        `- Điều 14 Luật Thuế GTGT số 48/2024/QH15 & Điều 26 Nghị định 181/2025/NĐ-CP (từ 01/07/2025).\n` +
+        `- Điều 4 Thông tư 96/2015/TT-BTC & Điều 15 Thông tư 219/2013/TT-BTC.`;
 
     citedSources.push(
       {
@@ -317,16 +362,16 @@ export function buildStructuredLegalFallback(params: {
         sourceUrl: CORE_LEGAL_DOC_LINKS['126/2020'],
       },
     );
-  } else {
+  } else if (isFilingPeriodTopic || isEnterpriseOverviewFallback) {
     replyContent = isEnterpriseQuery
       ? `**BÁO CÁO RÀ SOÁT THỜI HẠN & KỲ KÊ KHAI THUẾ CHO: ${org.name}**\n\n` +
-        `1. **Tổng quan**: Báo cáo tổng thể kỳ kê khai và thời hạn nộp các sắc thuế của doanh nghiệp (Môn bài, GTGT, TNDN tạm nộp 4 quý, Quyết toán năm).\n` +
+        `1. **Tổng quan**: Báo cáo tổng thể kỳ kê khai và thời hạn nộp các sắc thuế của doanh nghiệp (GTGT, TNDN tạm nộp 4 quý, Quyết toán năm; lưu ý lệ phí môn bài chấm dứt thu từ 01/01/2026 theo Nghị quyết 198/2025/QH15).\n` +
         `2. **Kết luận**: Đã xác nhận các mốc thời hạn kê khai và nộp thuế theo kỳ Tháng, Quý hoặc Năm; không có sắc thuế nào kê khai theo ngày cố định.\n` +
         `3. **Nghĩa vụ áp dụng**: Đã xác định nghĩa vụ áp dụng các sắc thuế pháp định cho doanh nghiệp theo quy định của Luật Quản lý thuế số 38/2019/QH14.\n` +
-        `4. **Căn cứ pháp lý**: Luật Quản lý thuế số 38/2019/QH14 (Điều 44, Điều 59); Nghị định 126/2020/NĐ-CP (Điều 8, Điều 18); Nghị định 91/2022/NĐ-CP (Khoản 3 Điều 1).\n` +
+        `4. **Căn cứ pháp lý**: Luật Quản lý thuế số 38/2019/QH14 (Điều 44, Điều 59); Nghị định 126/2020/NĐ-CP (Điều 8, Điều 18); Nghị định 91/2022/NĐ-CP (Khoản 3 Điều 1); Nghị quyết 198/2025/QH15.\n` +
         `5. **Dữ liệu đầu vào**: Doanh nghiệp: ${org.name}, Mã số thuế: ${org.taxCode}, Quy mô: ${org.employeeCount || 0} người.\n` +
         `6. **Kỳ và thời hạn**:\n` +
-        `   - Lệ phí môn bài: Chậm nhất ngày 30/01 hàng năm (miễn năm đầu thành lập).\n` +
+        `   - Lệ phí môn bài: Chấm dứt thu từ 01/01/2026 theo Nghị quyết 198/2025/QH15 (kỳ trước 2026 hạn 30/01 hàng năm).\n` +
         `   - Thuế GTGT và TNCN quý: Chậm nhất ngày cuối tháng đầu quý tiếp theo (30/04, 31/07, 31/10, 31/01).\n` +
         `   - Tạm nộp TNDN 80%: Hạn chót tạm nộp 4 quý tối thiểu 80% cả năm là ngày 31/01 năm sau (không mặc định hạn 30/10).\n` +
         `   - Quyết toán năm (TNDN & TNCN): Chậm nhất ngày 31/03 năm tiếp theo.\n` +
@@ -339,7 +384,7 @@ export function buildStructuredLegalFallback(params: {
         `**1. Kỳ kê khai thuế:**\n` +
         `- Không có sắc thuế nào kê khai theo ngày cố định; toàn bộ sắc thuế được kê khai và nộp theo kỳ: **Năm**, **Quý** hoặc **Tháng**.\n` +
         `- Thuế GTGT và TNCN theo quý: Hạn chót chậm nhất là ngày cuối cùng của tháng đầu quý tiếp theo (30/04, 31/07, 31/10, 31/01).\n` +
-        `- Lệ phí môn bài: Hạn chót nộp chậm nhất ngày 30/01 hàng năm (miễn năm đầu thành lập).\n` +
+        `- Lệ phí môn bài: Chấm dứt thu từ 01/01/2026 theo Nghị quyết 198/2025/QH15 (kỳ trước 2026 hạn 30/01 hàng năm).\n` +
         `- Tạm nộp TNDN 80%: Hạn chót đạt ngưỡng tối thiểu 80% cả năm là ngày **31/01 năm tiếp theo** (theo Khoản 3 Điều 1 Nghị định 91/2022/NĐ-CP).\n` +
         `- Quyết toán thuế năm: Chậm nhất ngày cuối cùng của tháng thứ 3 sau năm tài chính (31/03).\n\n` +
         `**2. Các nghĩa vụ liên quan đến ngày:**\n` +
@@ -370,6 +415,12 @@ export function buildStructuredLegalFallback(params: {
         sourceUrl: CORE_LEGAL_DOC_LINKS['91/2022'],
       },
     );
+  } else {
+    // L2/L4: Không gắn trích dẫn hoặc nội dung kỳ kê khai không liên quan khi không có căn cứ khớp chủ đề
+    replyContent =
+      `Hiện tại mô hình AI đang tạm gián đoạn kết nối và hệ thống chưa tìm thấy điều khoản pháp luật khớp trực tiếp cho câu hỏi này trong bộ quy tắc dự phòng.\n\n` +
+      `- **Tình trạng căn cứ pháp lý**: Chưa đủ dữ liệu điều khoản xác thực trong cơ sở dữ liệu nội bộ cho chủ đề bạn vừa nêu.\n` +
+      `- **Khuyến nghị**: Vui lòng thử gửi lại sau ít phút hoặc cung cấp rõ số hiệu văn bản / sắc thuế / tình huống cụ thể để hệ thống đối chiếu lại.`;
   }
 
   return { replyContent, shouldCache: false };

@@ -228,9 +228,18 @@ export function evaluateEnterpriseCompliance(
       status: unifiedStatus,
       statusLabel: formatComplianceStatus(unifiedStatus),
       statusReason,
-      legalDoc: 'Nghị định 139/2016/NĐ-CP & Nghị định 22/2020/NĐ-CP',
-      article: 'Điều 4, Điều 5 Nghị định 139/2016/NĐ-CP; Khoản 1 Điều 1 Nghị định 22/2020/NĐ-CP',
-      effectiveDate: 'Còn hiệu lực',
+      legalDoc:
+        currentYear >= 2026
+          ? 'Nghị quyết 198/2025/QH15 (chấm dứt thu từ 01/01/2026); Nghị định 139/2016/NĐ-CP & Nghị định 22/2020/NĐ-CP (cho kỳ trước 2026)'
+          : 'Nghị định 139/2016/NĐ-CP & Nghị định 22/2020/NĐ-CP',
+      article:
+        currentYear >= 2026
+          ? 'Khoản 7 Điều 10 Nghị quyết 198/2025/QH15; Điều 4, Điều 5 Nghị định 139/2016/NĐ-CP; Khoản 1 Điều 1 Nghị định 22/2020/NĐ-CP'
+          : 'Điều 4, Điều 5 Nghị định 139/2016/NĐ-CP; Khoản 1 Điều 1 Nghị định 22/2020/NĐ-CP',
+      effectiveDate:
+        currentYear >= 2026
+          ? 'Chấm dứt thu, nộp từ 01/01/2026 (vẫn kiểm tra tồn đọng kỳ trước 2026)'
+          : 'Còn hiệu lực',
       sourceUrl: 'https://dulieuphapluat.vn/van-ban/linh-vuc-khac-van-ban/nghi-dinh-1392016nd-cp-quy-dinh-ve-le-phi-mon-bai-121377.html',
       recordedData: factVal || 'Chưa ghi nhận dữ liệu',
       evidenceRequirement: 'Giấy nộp tiền vào NSNN hoặc thông báo giao dịch Kho bạc thành công',
@@ -323,19 +332,24 @@ export function evaluateEnterpriseCompliance(
     let statusReason = '';
 
     const isNonCashConfirmed = isFactConfirmed('q_tax_corp_3') || isFactConfirmed('tax.non_cash_payment');
+    const isThreshold5MPeriod = refDate.getTime() >= new Date(2025, 6, 1).getTime();
+    const thresholdNote = isThreshold5MPeriod
+      ? 'từ 5 triệu đồng trở lên theo Điều 14 Luật Thuế GTGT 48/2024/QH15 & Điều 26 Nghị định 181/2025/NĐ-CP (áp dụng từ 01/07/2025); trước 01/07/2025 là từ 20 triệu đồng theo TT 96/2015 & TT 219/2013'
+      : 'từ 20 triệu đồng trở lên theo Thông tư 96/2015/TT-BTC & Thông tư 219/2013/TT-BTC (từ 01/07/2025 giảm xuống từ 5 triệu đồng theo Luật 48/2024/QH15 & Nghị định 181/2025/NĐ-CP)';
+
     if (hasEvidence || factVal.toLowerCase().includes('100%') || factVal.toLowerCase().includes('chuyen khoan') || factVal.toLowerCase().includes('chuyển khoản')) {
       execStatus = 'COMPLETED';
-      statusReason = 'Chủ doanh nghiệp đã xác nhận 100% hóa đơn mua vào từ ngưỡng luật định (>20 triệu) đều thanh toán qua tài khoản ngân hàng và lưu trữ Ủy nhiệm chi; đảm bảo điều kiện khấu trừ thuế GTGT và chi phí được trừ TNDN theo Thông tư 96/2015/TT-BTC.';
+      statusReason = `Chủ doanh nghiệp đã xác nhận 100% hóa đơn mua vào từ ngưỡng luật định (${thresholdNote}) đều thanh toán qua tài khoản ngân hàng và lưu trữ Ủy nhiệm chi; đảm bảo điều kiện khấu trừ thuế GTGT và chi phí được trừ TNDN.`;
     } else if (factVal.toLowerCase().includes('tien mat') || factVal.toLowerCase().includes('tiền mặt')) {
       execStatus = 'NEEDS_VERIFICATION';
-      statusReason = 'Phát hiện có hóa đơn thanh toán bằng tiền mặt. Lưu ý pháp lý quan trọng: Việc chuyển khoản sau đó không mặc định khắc phục được điều kiện khấu trừ thuế GTGT và tính chi phí TNDN nếu không có thủ tục điều chỉnh/hủy hợp pháp.';
+      statusReason = `Phát hiện có hóa đơn thanh toán bằng tiền mặt (${thresholdNote}). Lưu ý pháp lý quan trọng: Việc chuyển khoản sau đó không mặc định khắc phục được điều kiện khấu trừ thuế GTGT và tính chi phí TNDN nếu không có thủ tục điều chỉnh/hủy hợp pháp.`;
       if (!isNonCashConfirmed) pendingQuestions.push('Doanh nghiệp có hóa đơn mua hàng từ ngưỡng luật định thanh toán bằng tiền mặt không? Cần rà soát hồ sơ với bên bán.');
     } else if (factVal.toLowerCase().includes('dang doi chieu') || factVal.toLowerCase().includes('đang đối chiếu')) {
       execStatus = 'IN_PROGRESS';
       statusReason = 'Doanh nghiệp đang đối chiếu sao kê và ủy nhiệm chi ngân hàng.';
     } else {
       execStatus = 'NEEDS_VERIFICATION';
-      statusReason = 'Chưa đủ dữ liệu về các giao dịch mua hàng; cần kiểm tra phương thức thanh toán đối với các hóa đơn đầu vào.';
+      statusReason = `Chưa đủ dữ liệu về các giao dịch mua hàng; cần kiểm tra phương thức thanh toán đối với các hóa đơn đầu vào (${thresholdNote}).`;
       if (!isNonCashConfirmed) pendingQuestions.push('Doanh nghiệp có lưu trữ đầy đủ ủy nhiệm chi ngân hàng cho các hóa đơn mua vào từ ngưỡng luật định không?');
     }
 
@@ -354,17 +368,17 @@ export function evaluateEnterpriseCompliance(
       status: execStatus,
       statusLabel: formatComplianceStatus(execStatus),
       statusReason,
-      legalDoc: 'Thông tư 96/2015/TT-BTC, Thông tư 219/2013/TT-BTC & Luật Thuế GTGT số 48/2024/QH15 (từ 01/07/2025)',
-      article: 'Điều 4 Thông tư 96/2015/TT-BTC; Điều 15 Thông tư 219/2013/TT-BTC; Điều 14 Luật Thuế GTGT 48/2024/QH15',
+      legalDoc: 'Thông tư 96/2015/TT-BTC, Thông tư 219/2013/TT-BTC, Luật Thuế GTGT số 48/2024/QH15 & Nghị định 181/2025/NĐ-CP (từ 01/07/2025)',
+      article: 'Điều 4 Thông tư 96/2015/TT-BTC; Điều 15 Thông tư 219/2013/TT-BTC; Điều 14 Luật Thuế GTGT 48/2024/QH15; Điều 26 Nghị định 181/2025/NĐ-CP',
       effectiveDate: 'Áp dụng theo kỳ giao dịch phát sinh',
       sourceUrl: 'https://dulieuphapluat.vn/van-ban/linh-vuc-khac-van-ban/thong-tu-962015tt-btc-huong-dan-ve-thue-thu-nhap-doanh-nghiep-tai-nghi-dinh-122015nd-cp-quy-dinh-chi-tiet-thi-hanh-luat-sua-doi-bo-sung-mot-so-dieu-cua-cac-luat-ve-thue-va-sua-doi-bo-sung-mot-so-dieu-cua-thong-tu-782014tt-btc-thong-tu-1192014tt-btc-thong-tu-1512014tt-btc-do-bo-truong-bo-tai-chinh-ban-hanh-285496.html',
       recordedData: factVal || 'Chưa ghi nhận phương thức thanh toán',
       evidenceRequirement: 'Ủy nhiệm chi hoặc chứng từ chuyển khoản ngân hàng khớp đúng thông tin người bán',
       hasValidEvidence: hasEvidence,
-      actionRequired: 'Kiểm soát chặt chẽ phương thức thanh toán ngay tại thời điểm giao dịch; không thanh toán tiền mặt cho các hóa đơn từ ngưỡng quy định.',
+      actionRequired: 'Kiểm soát chặt chẽ phương thức thanh toán ngay tại thời điểm giao dịch; không thanh toán tiền mặt cho các hóa đơn từ ngưỡng quy định (>=5 triệu đồng từ 01/07/2025; >=20 triệu đồng trước 01/07/2025).',
       missingDataQuestion: execStatus === 'NEEDS_VERIFICATION' ? 'Các hóa đơn mua vào từ ngưỡng luật định đã có ủy nhiệm chi ngân hàng lưu trữ kèm theo chưa?' : undefined,
       priority: 'high',
-      priorityReason: 'Thiếu chứng từ thanh toán không dùng tiền mặt sẽ bị truy thu 10% thuế GTGT và loại 20% chi phí TNDN.',
+      priorityReason: 'Thiếu chứng từ thanh toán không dùng tiền mặt sẽ không được khấu trừ thuế GTGT và bị loại khỏi chi phí được trừ khi tính thuế TNDN.',
     });
   }
 
@@ -376,12 +390,17 @@ export function evaluateEnterpriseCompliance(
     const isMonthly = factVal.toLowerCase().includes('thang') || factVal.toLowerCase().includes('tháng');
     const hasEvidence = hasAcceptedEvidence('gtgt') || hasAcceptedEvidence('vat') || hasAcceptedEvidence('tờ khai');
 
-    let statutoryDueDateStr = `31/10/${currentYear}`;
-    let statutoryDueDateObj = new Date(currentYear, 9, 31, 23, 59, 59);
+    const currentQuarter = Math.floor(refDate.getMonth() / 3) + 1;
+    const nextQuarterFirstMonthIdx = currentQuarter * 3;
+    const quarterDueObj = new Date(currentYear, nextQuarterFirstMonthIdx + 1, 0, 23, 59, 59);
+    const pad2 = (n: number) => String(n).padStart(2, '0');
+
+    let statutoryDueDateObj = quarterDueObj;
+    let statutoryDueDateStr = `${pad2(quarterDueObj.getDate())}/${pad2(quarterDueObj.getMonth() + 1)}/${quarterDueObj.getFullYear()}`;
 
     if (isMonthly) {
-      statutoryDueDateStr = `20/${refDate.getMonth() + 2 > 12 ? 1 : refDate.getMonth() + 2}/${refDate.getMonth() + 2 > 12 ? currentYear + 1 : currentYear}`;
       statutoryDueDateObj = new Date(currentYear, refDate.getMonth() + 1, 20, 23, 59, 59);
+      statutoryDueDateStr = `20/${pad2(statutoryDueDateObj.getMonth() + 1)}/${statutoryDueDateObj.getFullYear()}`;
     }
 
     let execStatus: ExecutionStatus = 'IN_PROGRESS';
@@ -645,11 +664,11 @@ export function evaluateEnterpriseCompliance(
       factKey: 'q_tax_corp_3',
       obligationCode: 'TAX-OBL-03',
       obligationName: 'Chứng từ thanh toán không dùng tiền mặt',
-      question: 'Các hóa đơn mua hàng từ ngưỡng luật định (>20 triệu) của doanh nghiệp có thanh toán qua ngân hàng không?',
-      description: 'Bắt buộc thanh toán qua ngân hàng để khấu trừ thuế GTGT và bảo vệ chi phí được trừ TNDN.',
+      question: 'Các hóa đơn mua hàng từ ngưỡng luật định (từ 5 triệu đồng từ 01/07/2025; từ 20 triệu đồng trước 01/07/2025) của doanh nghiệp có thanh toán qua ngân hàng không?',
+      description: 'Bắt buộc thanh toán không dùng tiền mặt theo Luật Thuế GTGT 48/2024/QH15 & Nghị định 181/2025/NĐ-CP để khấu trừ thuế GTGT và bảo vệ chi phí được trừ TNDN.',
       options: [
         { label: '100% thanh toán qua ngân hàng, có lưu Ủy nhiệm chi', value: '100% chuyển khoản ngân hàng có đầy đủ Ủy nhiệm chi', isCompliant: true },
-        { label: 'Có một số hóa đơn đã thanh toán bằng tiền mặt', value: 'Có hóa đơn trên 20 triệu đã thanh toán bằng tiền mặt', isCompliant: false },
+        { label: 'Có hóa đơn từ ngưỡng luật định đã thanh toán bằng tiền mặt', value: 'Có hóa đơn từ 5 triệu đồng thanh toán bằng tiền mặt', isCompliant: false },
         { label: 'Chưa đối chiếu xong sao kê và ủy nhiệm chi', value: 'Đang đối chiếu sao kê và ủy nhiệm chi ngân hàng', isCompliant: false },
       ],
     });

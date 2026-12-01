@@ -156,38 +156,72 @@ model ContextFactHistory {
 }
 
 model Rule {
-  id                  String   @id @default(uuid())
-  code                String   @unique @map("ma_quy_tac")
-  title               String   @map("tieu_de")
-  conditionSummary    String   @map("tom_tat_dieu_kien")
-  conditionsJson      Json?    @default("{}") @map("dieu_kien_json")
-  triggeredChecklists Json?    @default("[]") @map("danh_muc_kich_hoat")
-  version             String   @default("1.0") @map("phien_ban")
-  effectiveDate       DateTime @default(now()) @map("ngay_hieu_luc")
-  legalReference      String   @map("can_cu_phap_ly")
-  priority            Priority @default(medium) @map("do_uu_tien")
-  category            String   @map("phan_loai")
-  createdAt           DateTime @default(now()) @map("ngay_tao")
-  updatedAt           DateTime @updatedAt @map("ngay_cap_nhat")
+  id                  String    @id @default(uuid())
+  code                String    @unique @map("ma_quy_tac")
+  title               String    @map("tieu_de")
+  conditionSummary    String    @map("tom_tat_dieu_kien")
+  conditionsJson      Json?     @default("{}") @map("dieu_kien_json")
+  triggeredChecklists Json?     @default("[]") @map("danh_muc_kich_hoat")
+  version             String    @default("1.0") @map("phien_ban")
+  effectiveDate       DateTime  @default(now()) @map("ngay_hieu_luc")
+  legalReference      String    @map("can_cu_phap_ly")
+  priority            Priority  @default(medium) @map("do_uu_tien")
+  category            String    @map("phan_loai")
+  sourceDocumentId    String?   @map("id_van_ban_nguon")
+  articleId           String?   @map("id_dieu_khoan_nguon")
+  effectiveFrom       DateTime? @map("hieu_luc_tu_ngay")
+  effectiveTo         DateTime? @map("het_hieu_luc_tu_ngay")
+  createdAt           DateTime  @default(now()) @map("ngay_tao")
+  updatedAt           DateTime  @updatedAt @map("ngay_cap_nhat")
 
   @@map("quy_tac_tuan_thu")
 }
 
 model LegalDocument {
-  id            String   @id @default(uuid())
-  code          String   @unique @map("so_hieu_van_ban")
-  name          String   @map("ten_van_ban")
-  category      String   @default("TAX_CIT") @map("chu_de")
-  issuedBy      String?  @map("co_quan_ban_hanh")
-  status        String   @default("Còn hiệu lực") @map("tinh_trang_hieu_luc")
-  effectiveDate String?  @map("ngay_hieu_luc")
-  sourceUrl     String   @map("duong_dan_nguon_dlpl")
-  syncedAt      DateTime @default(now()) @map("thoi_gian_dong_bo")
-  createdAt     DateTime @default(now()) @map("ngay_tao")
-  updatedAt     DateTime @updatedAt @map("ngay_cap_nhat")
+  id                String         @id @default(uuid())
+  code              String         @unique @map("so_hieu_van_ban")
+  name              String         @map("ten_van_ban")
+  category          String         @default("TAX_CIT") @map("chu_de")
+  documentType      String?        @map("loai_van_ban")
+  issuedBy          String?        @map("co_quan_ban_hanh")
+  status            String         @default("Chưa xác minh") @map("tinh_trang_hieu_luc")
+  validityStatus    String         @default("unverified") @map("trang_thai_xac_minh_hieu_luc")
+  effectiveDate     String?        @map("ngay_hieu_luc")
+  effectiveFrom     DateTime?      @map("hieu_luc_tu_ngay")
+  effectiveTo       DateTime?      @map("het_hieu_luc_tu_ngay")
+  fullText          String?        @db.Text @map("toan_van")
+  amendsDocCodes    Json?          @default("[]") @map("sua_doi_bo_sung_cho")
+  amendedByDocCodes Json?          @default("[]") @map("bi_sua_doi_bo_sung_boi")
+  sourceVerifiedAt  DateTime?      @map("thoi_gian_xac_minh_nguon")
+  sourceUrl         String         @map("duong_dan_nguon_dlpl")
+  syncedAt          DateTime       @default(now()) @map("thoi_gian_dong_bo")
+  createdAt         DateTime       @default(now()) @map("ngay_tao")
+  updatedAt         DateTime       @updatedAt @map("ngay_cap_nhat")
+  articles          LegalArticle[]
 
   @@index([category, status])
+  @@index([validityStatus])
   @@map("van_ban_phap_luat")
+}
+
+model LegalArticle {
+  id                String        @id @default(uuid())
+  legalDocumentId   String        @map("id_van_ban")
+  articleNumber     String        @map("so_dieu")
+  articleTitle      String?       @map("tieu_de_dieu")
+  clauseNumber      String?       @map("so_khoan")
+  pointNumber       String?       @map("so_diem")
+  content           String        @db.Text @map("noi_dung")
+  normalizedContent String?       @db.Text @map("noi_dung_chuan_hoa")
+  effectiveFrom     DateTime?     @map("hieu_luc_tu_ngay")
+  effectiveTo       DateTime?     @map("het_hieu_luc_tu_ngay")
+  createdAt         DateTime      @default(now()) @map("ngay_tao")
+  updatedAt         DateTime      @updatedAt @map("ngay_cap_nhat")
+  legalDocument     LegalDocument @relation(fields: [legalDocumentId], references: [id], onDelete: Cascade)
+
+  @@index([legalDocumentId])
+  @@index([articleNumber])
+  @@map("dieu_khoan_phap_luat")
 }
 
 model SystemConfig {
@@ -633,6 +667,27 @@ model ConversationMessage {
 
   @@index([conversationId, createdAt])
   @@map("tin_nhan_cuoc_tro_chuyen")
+}
+
+model ChatAttachment {
+  id               String   @id
+  organizationId   String   @map("id_doanh_nghiep")
+  userId           String   @map("id_nguoi_dung")
+  conversationId   String?  @map("id_cuoc_tro_chuyen")
+  fileName         String   @map("ten_tep")
+  originalName     String   @map("ten_tep_goc")
+  mimeType         String   @map("loai_mime")
+  size             Int      @map("kich_thuoc")
+  sizeFormatted    String   @map("kich_thuoc_hien_thi")
+  fileType         String   @map("dinh_dang")
+  extractedText    String   @db.Text @map("noi_dung_trich_xuat")
+  structureSummary String   @map("tom_tat_cau_truc")
+  diskPath         String?  @map("duong_dan_luu_tru")
+  uploadedAt       DateTime @default(now()) @map("ngay_tai_len")
+
+  @@index([organizationId, userId, conversationId])
+  @@index([organizationId, uploadedAt])
+  @@map("tep_dinh_kem_tro_chuyen")
 }
 
 model PermissionCatalog {

@@ -1,5 +1,7 @@
 export interface CitFinancialSnapshot {
   currentYear: number;
+  priorYear?: number;
+  priorYearRevenue?: number | null;
   citRevenues: Array<{ amount?: number }>;
   citExpenses: Array<{
     amount: number;
@@ -25,15 +27,92 @@ export interface CitFinancialSnapshot {
   totalDisallowed: number;
   deductibleExpense: number;
   taxableIncome: number;
+  appliedCitRate: number;
+  citRateStatus: 'verified_15' | 'verified_17' | 'verified_20' | 'unverified_default_20';
+  citRateReason: string;
   estimatedCit: number;
   prepayment80: number;
 }
 
+export interface CitRateDetermination {
+  rate: number;
+  status: CitFinancialSnapshot['citRateStatus'];
+  reason: string;
+  sourceRevenue: number | null;
+}
+
+/**
+ * Xác định thuế suất TNDN theo Luật Thuế TNDN số 67/2025/QH15 (hiệu lực 01/10/2025,
+ * áp dụng cho kỳ tính thuế từ năm 2025 trở đi):
+ * - Tổng doanh thu năm trước liền kề <= 3 tỷ đồng: 15%
+ * - Tổng doanh thu năm trước liền kề > 3 tỷ đến <= 50 tỷ đồng: 17%
+ * - Tổng doanh thu năm trước liền kề > 50 tỷ đồng (hoặc kỳ trước năm 2025): 20%
+ * - Nếu thiếu doanh thu năm trước liền kề: đánh dấu unverified, không khẳng định chắc chắn.
+ */
+export function evaluateCitTaxRate(params: {
+  taxYear: number;
+  priorYearRevenue?: number | null;
+}): CitRateDetermination {
+  const { taxYear, priorYearRevenue } = params;
+  if (taxYear < 2025) {
+    return {
+      rate: 0.2,
+      status: 'verified_20',
+      reason: `Kỳ tính thuế năm ${taxYear} (trước khi Luật 67/2025/QH15 áp dụng): thuế suất phổ thông 20%.`,
+      sourceRevenue: priorYearRevenue ?? null,
+    };
+  }
+
+  if (typeof priorYearRevenue === 'number' && Number.isFinite(priorYearRevenue) && priorYearRevenue >= 0) {
+    if (priorYearRevenue <= 3_000_000_000) {
+      return {
+        rate: 0.15,
+        status: 'verified_15',
+        reason: `Doanh thu năm trước liền kề (${priorYearRevenue.toLocaleString('vi-VN')} VNĐ) <= 3 tỷ đồng -> mức thuế suất 15% theo Luật Thuế TNDN 67/2025/QH15.`,
+        sourceRevenue: priorYearRevenue,
+      };
+    }
+    if (priorYearRevenue <= 50_000_000_000) {
+      return {
+        rate: 0.17,
+        status: 'verified_17',
+        reason: `Doanh thu năm trước liền kề (${priorYearRevenue.toLocaleString('vi-VN')} VNĐ) > 3 tỷ đến <= 50 tỷ đồng -> mức thuế suất 17% theo Luật Thuế TNDN 67/2025/QH15.`,
+        sourceRevenue: priorYearRevenue,
+      };
+    }
+    return {
+      rate: 0.2,
+      status: 'verified_20',
+      reason: `Doanh thu năm trước liền kề (${priorYearRevenue.toLocaleString('vi-VN')} VNĐ) > 50 tỷ đồng -> mức thuế suất phổ thông 20% theo Luật Thuế TNDN 67/2025/QH15.`,
+      sourceRevenue: priorYearRevenue,
+    };
+  }
+
+  return {
+    rate: 0.2,
+    status: 'unverified_default_20',
+    reason:
+      'Chưa có dữ liệu tổng doanh thu kỳ tính thuế năm trước liền kề để xác định chính xác mức 15% (<=3 tỷ), 17% (>3-50 tỷ) hay 20% (>50 tỷ) theo Luật 67/2025/QH15; chỉ tạm minh họa mức phổ thông 20%.',
+    sourceRevenue: null,
+  };
+}
+
+export function extractTargetTaxYear(raw: string, fallbackYear: number): number {
+  const m = raw.match(/\b(?:nam|năm|ky|kỳ)\s*(202[0-9])\b/i) || raw.match(/\b(202[0-9])\b/);
+  if (m && m[1]) {
+    const parsed = Number(m[1]);
+    if (parsed >= 2020 && parsed <= 2030) return parsed;
+  }
+  return fallbackYear;
+}
+
 export function normalizeVietnameseText(text: string): string {
   return (text || '')
+    .toLowerCase()
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .replace(/đ/g, 'd')
+    .replace(/Đ/g, 'd')
     .replace(/[?.,!;:()\-]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
@@ -66,13 +145,16 @@ export function isTaxOrEnterpriseDomain(raw: string): boolean {
       'mien thue', 'giam thue', 'tien cham nop', 'cham nop', 'nghia vu thue', 'quan ly thue',
       'co quan thue', 'tong cuc thue', 'chi cuc thue', 'thuedientu', 'gdt', 'ma so thue', 'mst',
       'ma so doanh nghiep', 'msdn', 'thue dien tu', 'lich thue', 'bac thue', 'thue suat',
+      'uu dai thue', 'giao dich lien ket', 'chuyen gia', 'thu nhap chiu thue', 'thu nhap tinh thue',
+      'chuyen lo', 'lo ket chuyen', 'tam nop', '03/tndn', 'nghi quyet 198',
     ],
     // 3. Hóa đơn, chứng từ, thanh toán, chi phí, kế toán
     [
       'hoa don', 'hddt', 'may tinh tien', 'pos', 'chung tu', 'tien mat', 'chuyen khoan',
-      'uy nhiem chi', 'sao ke', 'ngan hang', 'khong dung tien mat', '20 trieu', 'chi phi',
-      'chi phi hop ly', 'chi phi duoc tru', 'xuat toan', 'bctc', 'bao cao tai chinh',
-      'doanh thu', 'loi nhuan', 'gia von', 'so sach', 'ke toan', 'kiem toan',
+      'uy nhiem chi', 'sao ke', 'ngan hang', 'khong dung tien mat', '20 trieu', '5 trieu',
+      'chi phi', 'chi phi hop ly', 'chi phi duoc tru', 'chi phi khong duoc tru', 'xuat toan',
+      'bctc', 'bao cao tai chinh', 'doanh thu', 'loi nhuan', 'gia von', 'so sach', 'ke toan',
+      'kiem toan', 'khau hao', 'lai vay', 'trich lap du phong', 'muc b4', 'chi tieu b4',
     ],
     // 4. Doanh nghiệp, tổ chức, pháp lý doanh nghiệp
     [
@@ -103,6 +185,80 @@ export function isTaxOrEnterpriseDomain(raw: string): boolean {
   ];
 
   return keywordGroups.some((group) => group.some((kw) => normalized.includes(kw)));
+}
+
+const EXPLICIT_OUT_OF_SCOPE_REGEX =
+  /\b(thoi tiet|du bao thoi tiet|nhiet do|troi mua|nang nong|lap trinh|python|javascript|java|c\+\+|fibonacci|thuat toan|code|bong da|world cup|the thao|am thuc|nau an|mon an|canh chua|du lich|khach san|xem phim|ca nhac|bai hat|tinh yeu|tu vi|boi toan)\b/i;
+
+const FOLLOW_UP_REFERENCE_REGEX =
+  /\b(dieu do|truong hop nay|truong hop do|van de nay|van de do|neu khong co|khong co thi sao|thi sao|con truong hop|vay can|vay thi|bo sung gi|giay to gi|chung tu gi|muc nao|ap dung khong|co duoc khong|bao nhieu|nhu vay|tiep theo|chi tiet hon|giai thich them)\b/i;
+
+/**
+ * Phân loại phạm vi và quan hệ tiếp nối hội thoại cho câu hỏi hiện tại.
+ * Không bỏ qua Domain Scope Guard chỉ vì cuộc hội thoại đã có lịch sử.
+ */
+export function classifyScopeAndFollowUp(params: {
+  rawMessage: string;
+  normalized: string;
+  history: Array<{ role: 'user' | 'assistant'; content: string }>;
+  hasAttachedFiles: boolean;
+}): {
+  inScope: boolean;
+  isFollowUp: boolean;
+  topicChanged: boolean;
+  effectiveQueryForRetrieval: string;
+} {
+  const { rawMessage, normalized, history, hasAttachedFiles } = params;
+  const lowerNormalized = normalized.toLowerCase();
+  const hasHistory = Array.isArray(history) && history.length > 0;
+
+  if (EXPLICIT_OUT_OF_SCOPE_REGEX.test(lowerNormalized) && !isTaxOrEnterpriseDomain(rawMessage)) {
+    return {
+      inScope: false,
+      isFollowUp: false,
+      topicChanged: true,
+      effectiveQueryForRetrieval: rawMessage,
+    };
+  }
+
+  const directInScope = isTaxOrEnterpriseDomain(rawMessage);
+  const isAnaphoricFollowUp = hasHistory && FOLLOW_UP_REFERENCE_REGEX.test(lowerNormalized);
+
+  if (!directInScope && !hasAttachedFiles && !isAnaphoricFollowUp) {
+    return {
+      inScope: false,
+      isFollowUp: false,
+      topicChanged: true,
+      effectiveQueryForRetrieval: rawMessage,
+    };
+  }
+
+  // Phát hiện chuyển chủ đề trong hội thoại dài
+  let topicChanged = false;
+  let effectiveQueryForRetrieval = rawMessage;
+  if (hasHistory) {
+    const lastUserTurn = [...history].reverse().find((h) => h.role === 'user');
+    if (lastUserTurn) {
+      if (isAnaphoricFollowUp && !directInScope) {
+        effectiveQueryForRetrieval = `${lastUserTurn.content} — ${rawMessage}`;
+      } else if (directInScope && !isAnaphoricFollowUp && lastUserTurn.content) {
+        const prevNorm = normalizeVietnameseText(lastUserTurn.content.toLowerCase());
+        const prevTopics = ['mon bai', 'tndn', 'gtgt', 'tncn', 'may tinh tien', 'luong', 'hoa don', 'chuyen gia'];
+        const prevHit = prevTopics.find((t) => prevNorm.includes(t));
+        const currHit = prevTopics.find((t) => lowerNormalized.includes(t));
+        if (prevHit && currHit && prevHit !== currHit) {
+          topicChanged = true;
+        }
+      }
+    }
+  }
+
+  return {
+    inScope: true,
+    isFollowUp: isAnaphoricFollowUp || (!topicChanged && hasHistory && /\b(vay|the|con|neu|doanh nghiep toi|cong ty toi)\b/i.test(lowerNormalized)),
+    topicChanged,
+    effectiveQueryForRetrieval,
+  };
 }
 
 export function buildOutOfScopeRejectionResponse() {
@@ -245,13 +401,17 @@ export function tryBuildDirectDbResponse(
   }
 
   if (isTaxEstimateQuery) {
+    const rateLine =
+      fin.citRateStatus === 'unverified_default_20'
+        ? `- **Thuế suất TNDN áp dụng**: Chưa xác định chắc chắn (15%, 17% hay 20%) do chưa có số liệu doanh thu năm trước liền kề theo Luật 67/2025/QH15; **tạm minh họa mức phổ thông 20%**: **${fin.estimatedCit.toLocaleString('vi-VN')} VNĐ**`
+        : `- **Thuế suất TNDN áp dụng (${Math.round(fin.appliedCitRate * 100)}%)**: **${fin.estimatedCit.toLocaleString('vi-VN')} VNĐ** (${fin.citRateReason})`;
     const content =
       `Nghĩa vụ Thuế TNDN năm ${fin.currentYear} của **${org.name}** ước tính từ số liệu sổ sách:\n\n` +
       `- **Doanh thu ghi nhận**: ${fin.totalRevenue.toLocaleString('vi-VN')} VNĐ\n` +
       `- **Chi phí được trừ**: ${fin.deductibleExpense.toLocaleString('vi-VN')} VNĐ\n` +
       `- **Thu nhập tính thuế**: ${fin.taxableIncome.toLocaleString('vi-VN')} VNĐ\n` +
-      `- **Thuế TNDN dự kiến (20%)**: **${fin.estimatedCit.toLocaleString('vi-VN')} VNĐ**\n` +
-      `- **Nghĩa vụ tạm nộp 4 quý tối thiểu 80% (NĐ 91/2022)**: **${fin.prepayment80.toLocaleString('vi-VN')} VNĐ** (Hạn chốt 31/01 năm sau).`;
+      `${rateLine}\n` +
+      `- **Nghĩa vụ tạm nộp 4 quý tối thiểu 80% (NĐ 91/2022/NĐ-CP)**: **${fin.prepayment80.toLocaleString('vi-VN')} VNĐ** (Hạn chốt 31/01 năm sau).`;
     return {
       messageId: `msg-${Date.now()}`,
       sender: 'assistant',
@@ -259,8 +419,11 @@ export function tryBuildDirectDbResponse(
       answer: content,
       actionType: 'info' as const,
       citations: [],
-      confidenceLevel: 'high',
-      confidenceReason: 'Tính toán tự động từ Sổ thu chi TNDN theo quy định Nghị định 91/2022/NĐ-CP (0 API, 0 LLM)',
+      confidenceLevel: fin.citRateStatus === 'unverified_default_20' ? 'medium' : 'high',
+      confidenceReason:
+        fin.citRateStatus === 'unverified_default_20'
+          ? 'Tính toán tạm từ Sổ thu chi TNDN; cần bổ sung doanh thu năm trước để xác định thuế suất 15%/17%/20% theo Luật 67/2025/QH15'
+          : 'Tính toán từ Sổ thu chi TNDN theo Luật 67/2025/QH15 và Nghị định 91/2022/NĐ-CP (0 API, 0 LLM)',
       proposedChecklists: [],
       createdAt: new Date().toISOString(),
     };

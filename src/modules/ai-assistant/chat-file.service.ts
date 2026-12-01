@@ -4,10 +4,12 @@ import {
   BadRequestException,
   ForbiddenException,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { extname } from 'path';
 import { existsSync, mkdirSync, writeFileSync } from 'fs';
 import * as crypto from 'crypto';
+import { PrismaService } from '../../database/prisma.service';
 
 export interface ChatFileRecord {
   id: string;
@@ -22,6 +24,7 @@ export interface ChatFileRecord {
   orgId: string;
   userId: string;
   conversationId?: string;
+  diskPath?: string;
   uploadedAt: Date;
 }
 
@@ -31,7 +34,7 @@ export class ChatFileService {
   private readonly filesStore = new Map<string, ChatFileRecord>();
   private readonly uploadDir = './uploads/chat-files';
 
-  constructor() {
+  constructor(@Optional() private readonly prisma?: PrismaService) {
     if (!existsSync(this.uploadDir)) {
       mkdirSync(this.uploadDir, { recursive: true });
     }
@@ -145,6 +148,15 @@ export class ChatFileService {
         ? `${(file.size / (1024 * 1024)).toFixed(2)} MB`
         : `${Math.round(file.size / 1024)} KB`;
 
+    let diskPath: string | undefined;
+    try {
+      const diskFilename = `${fileId}-${file.originalname.replace(/[^a-zA-Z0-9._-]/g, '_')}`;
+      diskPath = `${this.uploadDir}/${diskFilename}`;
+      writeFileSync(diskPath, file.buffer);
+    } catch (diskErr) {
+      this.logger.warn(`Không thể ghi tệp lên đĩa: ${(diskErr as Error)?.message}`);
+    }
+
     const record: ChatFileRecord = {
       id: fileId,
       fileName: file.originalname,
@@ -158,21 +170,39 @@ export class ChatFileService {
       orgId,
       userId,
       conversationId,
+      diskPath,
       uploadedAt: new Date(),
     };
 
     this.filesStore.set(fileId, record);
 
-    // Lưu backup tệp lên đĩa
-    try {
-      const diskFilename = `${fileId}-${file.originalname.replace(/[^a-zA-Z0-9._-]/g, '_')}`;
-      writeFileSync(`${this.uploadDir}/${diskFilename}`, file.buffer);
-    } catch (diskErr) {
-      this.logger.warn(`Không thể ghi tệp lên đĩa: ${(diskErr as Error)?.message}`);
+    if (this.prisma?.chatAttachment?.create) {
+      try {
+        await this.prisma.chatAttachment.create({
+          data: {
+            id: fileId,
+            organizationId: orgId,
+            userId,
+            conversationId: conversationId || null,
+            fileName: file.originalname,
+            originalName: file.originalname,
+            mimeType: file.mimetype || 'application/octet-stream',
+            size: file.size,
+            sizeFormatted,
+            fileType,
+            extractedText,
+            structureSummary,
+            diskPath: diskPath || null,
+            uploadedAt: record.uploadedAt,
+          },
+        });
+      } catch (dbErr: unknown) {
+        this.logger.warn(`Không thể lưu metadata tệp chat vào DB: ${(dbErr as Error)?.message}`);
+      }
     }
 
     this.logger.log(
-      `[CHAT FILE] Đã lưu tệp ${file.originalname} (${fileId}) cho Org ${orgId}. Trích xuất ${extractedText.length} ký tự.`,
+      `[CHAT FILE] Đã lưu tệp ${file.originalname} (${fileId}) cho Org ${orgId}, User ${userId}. Trích xuất ${extractedText.length} ký tự.`,
     );
 
     return {
@@ -185,11 +215,108 @@ export class ChatFileService {
     };
   }
 
+  private mapDbRowToRecord(row: {
+    id: string;
+    fileName: string;
+    originalName: string;
+    mimeType: string;
+    size: number;
+    sizeFormatted: string;
+    fileType: string;
+    extractedText: string;
+    structureSummary: string;
+    organizationId: string;
+    userId: string;
+    conversationId: string | null;
+    diskPath: string | null;
+    uploadedAt: Date;
+  }): ChatFileRecord {
+    const allowedTypes: Array<ChatFileRecord['fileType']> = [
+      'pdf',
+      'docx',
+      'doc',
+      'xlsx',
+      'xls',
+      'csv',
+      'txt',
+      'other',
+    ];
+    const safeType = allowedTypes.includes(row.fileType as ChatFileRecord['fileType'])
+      ? (row.fileType as ChatFileRecord['fileType'])
+      : 'other';
+
+    return {
+      id: row.id,
+      fileName: row.fileName,
+      originalName: row.originalName,
+      mimeType: row.mimeType,
+      size: row.size,
+      sizeFormatted: row.sizeFormatted,
+      fileType: safeType,
+      extractedText: row.extractedText,
+      structureSummary: row.structureSummary,
+      orgId: row.organizationId,
+      userId: row.userId,
+      conversationId: row.conversationId || undefined,
+      diskPath: row.diskPath || undefined,
+      uploadedAt: row.uploadedAt,
+    };
+  }
+
   /**
-   * Lấy bản ghi tệp kèm bảo mật cách ly doanh nghiệp (Multi-tenant check).
+   * Gắn conversationId cho file vừa tải lên ngay trước khi tạo phiên trò chuyện.
    */
-  getFile(fileId: string, orgId: string): ChatFileRecord {
-    const record = this.filesStore.get(fileId);
+  async attachFilesToConversation(
+    orgId: string,
+    userId: string,
+    fileIds: string[],
+    conversationId: string,
+  ): Promise<void> {
+    if (!orgId || !userId || !conversationId || !Array.isArray(fileIds) || fileIds.length === 0) {
+      return;
+    }
+    for (const fileId of fileIds) {
+      const cached = this.filesStore.get(fileId);
+      if (cached && cached.orgId === orgId && cached.userId === userId && !cached.conversationId) {
+        cached.conversationId = conversationId;
+      }
+    }
+    if (this.prisma?.chatAttachment?.updateMany) {
+      await this.prisma.chatAttachment
+        .updateMany({
+          where: {
+            id: { in: fileIds },
+            organizationId: orgId,
+            userId,
+            conversationId: null,
+          },
+          data: { conversationId },
+        })
+        .catch(() => {});
+    }
+  }
+
+  /**
+   * Lấy bản ghi tệp kèm bảo mật cách ly doanh nghiệp + người dùng + cuộc hội thoại.
+   */
+  async getFile(
+    fileId: string,
+    orgId: string,
+    userId: string,
+    conversationId?: string,
+  ): Promise<ChatFileRecord> {
+    let record = this.filesStore.get(fileId);
+
+    if (!record && this.prisma?.chatAttachment?.findUnique) {
+      const dbRow = await this.prisma.chatAttachment
+        .findUnique({ where: { id: fileId } })
+        .catch(() => null);
+      if (dbRow) {
+        record = this.mapDbRowToRecord(dbRow);
+        this.filesStore.set(fileId, record);
+      }
+    }
+
     if (!record) {
       throw new NotFoundException(`Không tìm thấy tệp tài liệu trong phiên làm việc (ID: ${fileId})`);
     }
@@ -203,53 +330,91 @@ export class ChatFileService {
       );
     }
 
+    if (userId && userId !== 'system' && record.userId !== userId) {
+      this.logger.warn(
+        `[SECURITY] User ${userId} cố tình truy cập tệp ${fileId} của User ${record.userId} trong Org ${orgId}`,
+      );
+      throw new ForbiddenException(
+        'Bạn không có quyền truy cập vào tệp tài liệu của người dùng khác.',
+      );
+    }
+
+    if (conversationId && record.conversationId && record.conversationId !== conversationId) {
+      this.logger.warn(
+        `[SECURITY] Cố tình truy cập tệp ${fileId} thuộc hội thoại ${record.conversationId} từ hội thoại ${conversationId}`,
+      );
+      throw new ForbiddenException(
+        'Tệp tài liệu này thuộc một cuộc trò chuyện khác.',
+      );
+    }
+
     return record;
   }
 
   /**
-   * Lấy danh sách các tệp gắn với cuộc hội thoại hoặc tệp mới nhất của tổ chức.
+   * Lấy danh sách các tệp gắn chặt với (organizationId, userId, conversationId) hoặc fileIds đã xác minh sở hữu.
+   * Tuyệt đối KHÔNG fallback lấy file gần nhất của tổ chức từ người dùng/hội thoại khác.
    */
-  getFilesByContext(
+  async getFilesByContext(
     orgId: string,
+    userId: string,
     fileIds?: string[],
     conversationId?: string,
-  ): ChatFileRecord[] {
+  ): Promise<ChatFileRecord[]> {
     const results: ChatFileRecord[] = [];
+    if (!orgId || !userId) {
+      return results;
+    }
 
     if (Array.isArray(fileIds) && fileIds.length > 0) {
       for (const id of fileIds) {
         try {
-          const f = this.getFile(id, orgId);
+          const f = await this.getFile(id, orgId, userId, conversationId);
           if (f && !results.some((r) => r.id === f.id)) {
             results.push(f);
           }
-        } catch {
-          // ignore or skip unauthorized
+        } catch (err: unknown) {
+          if (err instanceof ForbiddenException) {
+            throw err;
+          }
+          // Skip missing fileId
         }
       }
       return results;
     }
 
-    // Nếu không truyền fileIds nhưng có conversationId, tìm các file thuộc conversation đó
+    // Chỉ lấy các file gắn trực tiếp với đúng (orgId, userId, conversationId)
     if (conversationId) {
       for (const record of this.filesStore.values()) {
-        if (record.orgId === orgId && record.conversationId === conversationId) {
-          if (!results.some((r) => r.id === record.id)) {
-            results.push(record);
-          }
+        if (
+          record.orgId === orgId &&
+          (userId === 'system' || record.userId === userId) &&
+          record.conversationId === conversationId &&
+          !results.some((r) => r.id === record.id)
+        ) {
+          results.push(record);
         }
       }
-    }
 
-    // Nếu vẫn chưa có và trong bộ nhớ có tệp của org vừa tải lên trong vòng 1 giờ
-    if (results.length === 0) {
-      const oneHourAgo = Date.now() - 60 * 60 * 1000;
-      const recent = Array.from(this.filesStore.values())
-        .filter((r) => r.orgId === orgId && r.uploadedAt.getTime() > oneHourAgo)
-        .sort((a, b) => b.uploadedAt.getTime() - a.uploadedAt.getTime());
+      if (this.prisma?.chatAttachment?.findMany) {
+        const dbFiles = await this.prisma.chatAttachment
+          .findMany({
+            where: {
+              organizationId: orgId,
+              ...(userId !== 'system' ? { userId } : {}),
+              conversationId,
+            },
+            orderBy: { uploadedAt: 'asc' },
+          })
+          .catch(() => []);
 
-      if (recent.length > 0) {
-        results.push(recent[0]);
+        for (const row of dbFiles) {
+          const mapped = this.mapDbRowToRecord(row);
+          this.filesStore.set(mapped.id, mapped);
+          if (!results.some((r) => r.id === mapped.id)) {
+            results.push(mapped);
+          }
+        }
       }
     }
 

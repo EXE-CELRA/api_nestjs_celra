@@ -75,7 +75,9 @@ export function simulateHypotheticalChatConfirmation(
   ) {
     let nonCashVal = '100% chuyển khoản ngân hàng có đầy đủ Ủy nhiệm chi';
     if (/(tien mat|tiền mặt)/i.test(confirmText) && /(co|có|da tra|đã trả)/i.test(confirmText)) {
-      nonCashVal = 'Có hóa đơn trên 20 triệu đã thanh toán bằng tiền mặt';
+      nonCashVal = /(5 trieu|5 triệu)/i.test(confirmText)
+        ? 'Có hóa đơn từ 5 triệu đồng thanh toán bằng tiền mặt'
+        : 'Có hóa đơn trên 20 triệu đã thanh toán bằng tiền mặt';
     } else if (/(chua doi chieu|đang đối chiếu)/i.test(confirmText)) {
       nonCashVal = 'Đang đối chiếu sao kê và ủy nhiệm chi ngân hàng';
     }
@@ -177,6 +179,39 @@ export function simulateHypotheticalChatConfirmation(
 }
 
 /**
+ * Trích xuất các thông tin doanh nghiệp do người dùng tự nêu trong hội thoại (không tự ý ghi DB).
+ */
+export function extractConversationStatedFacts(
+  history: Array<{ role: 'user' | 'assistant'; content: string }> = [],
+): string[] {
+  const facts: string[] = [];
+  const seen = new Set<string>();
+  const userMsgs = history.filter((m) => m.role === 'user' && typeof m.content === 'string').slice(-6);
+
+  for (const msg of userMsgs) {
+    const text = msg.content.trim();
+    if (!text) continue;
+    const norm = normalizeVietnameseText(text);
+    const hasOwnEntityCue =
+      /\b(cong ty toi|doanh nghiep toi|cua toi|cua chung toi|chung toi|ben toi|ben em|cong ty em|cong ty minh|doanh nghiep cua toi)\b/i.test(
+        norm,
+      ) ||
+      /(doanh thu|nhan vien|lao dong|thanh lap|nganh|linh vuc|chuyen khoan|tien mat|hoa don|gia su|truong hop)/i.test(
+        norm,
+      );
+
+    if (!hasOwnEntityCue) continue;
+    const compact = text.length > 220 ? `${text.slice(0, 220)}...` : text;
+    if (!seen.has(compact)) {
+      seen.add(compact);
+      facts.push(compact);
+    }
+  }
+
+  return facts;
+}
+
+/**
  * Phân loại intent (doanh nghiệp vs luật chung) và nén dữ liệu thực tế thành Dense Context gửi LLM.
  */
 export function buildEnterpriseDenseContext(
@@ -184,6 +219,10 @@ export function buildEnterpriseDenseContext(
   normalized: string,
   fin: CitFinancialSnapshot,
   tasks: Array<{ status: TaskStatus; dueDate?: Date | null }>,
+  options?: {
+    isFollowUp?: boolean;
+    history?: Array<{ role: 'user' | 'assistant'; content: string }>;
+  },
 ) {
   const factScores = (org.contextFacts || []).map((f: any) => {
     let score = 0;
@@ -209,13 +248,30 @@ export function buildEnterpriseDenseContext(
     /(thieu tai lieu|thieu ho so|thieu chung tu|thieu gi|can bo sung gi|con thieu|chua lam|chua hoan thanh|can bo sung tai lieu|chua nop|chua thuc hien)/i.test(
       normalized,
     );
-  const isSelfOrgSubject = /(toi|minh|chung toi|cua toi|cong ty|doanh nghiep|dn)/i.test(normalized);
+
+  // L7: Dùng ranh giới từ nghiêm ngặt và loại trừ cụm mở đầu hỏi luật chung ("tôi muốn hỏi", "cho tôi hỏi"...)
+  // để tránh nhận nhầm "tndn" -> "dn" hoặc "tôi muốn hỏi thuế..." thành câu hỏi nội bộ doanh nghiệp.
+  const cleanedForSelfOrg = normalized
+    .replace(
+      /\b(toi muon hoi|toi xin hoi|cho toi hoi|toi can hoi|toi muon tim hieu|giup toi tim hieu|toi dang tim hieu|xin hoi|cho em hoi|em muon hoi|minh muon hoi|cho minh hoi)\b/g,
+      ' ',
+    )
+    .trim();
+
+  const isSelfOrgSubject =
+    /\b(cua toi|cua em|cua minh|cua chung toi|chung toi|cong ty toi|doanh nghiep toi|cong ty chung toi|doanh nghiep chung toi|cong ty em|cong ty minh|cong ty nay|doanh nghiep nay|ben toi|ben em|ben minh|dn toi|dn cua toi|dn minh)\b/i.test(
+      normalized,
+    ) || /\b(toi|em|minh)\b/i.test(cleanedForSelfOrg);
+
   const isExplicitEnterpriseRef =
-    /(doanh nghiep|cong ty|don vi|ben|tiem|quan|shop|ho kinh doanh)\s*(toi|em|minh|chung toi|cua toi|cua em|nay)/i.test(
+    /\b(doanh nghiep|cong ty|don vi|ben|tiem|quan|shop|ho kinh doanh)\s+(toi|em|minh|chung toi|cua toi|cua em|nay)\b/i.test(
       normalized,
     ) ||
-    /(cho toi|cho em|giup toi|giup em)\s*.*(cong ty|doanh nghiep)/i.test(normalized) ||
-    /(cong ty|doanh nghiep)\s*.*(cua toi|cua em|cua chung toi)/i.test(normalized);
+    /\b(cho toi|cho em|giup toi|giup em)\b.*\b(cong ty|doanh nghiep)\b/i.test(normalized) ||
+    /\b(cong ty|doanh nghiep)\b.*\b(cua toi|cua em|cua chung toi)\b/i.test(normalized) ||
+    /\b(cong ty|doanh nghiep)\s+(moi thanh lap|chua nop|da nop|co doanh thu|co quy mo|khong co|bi phat)\b/i.test(
+      normalized,
+    );
 
   const isComplianceAuditIntent =
     /(ra soat|kiem tra tuan thu|danh gia tuan thu|tinh trang tuan thu|tong quan tuan thu|suc khoe tuan thu|nghia vu cua doanh nghiep|nghia vu cua cong ty|rui ro phap ly cua cong ty|rui ro phap ly cua doanh nghiep|tuan thu nao)/i.test(
@@ -227,12 +283,29 @@ export function buildEnterpriseDenseContext(
     isDocAuditQuery;
 
   const isFinancialRef =
-    /(doanh thu|chi phi|chi phí|tndn|tam nop|tạm nộp|muc b4|mục b4|xuat toan|xuất toán|tien mat|tiền mặt|chung tu|chứng từ|hoa don|hoá đơn|bằng chứng|bang chung)/i.test(
+    /(doanh thu|chi phi|tam nop|muc b4|xuat toan|tien mat|chung tu|hoa don|bang chung|so lieu|lo|lai|thue phai nop)/i.test(
       normalized,
     );
 
   const isEnterpriseQuery =
     isExplicitEnterpriseRef || isComplianceAuditIntent || (isSelfOrgSubject && isFinancialRef);
+
+  const historyText = normalizeVietnameseText(
+    (options?.history || []).map((m) => m.content || '').join(' '),
+  );
+  const conversationMentionsEnterprise =
+    /\b(cong ty|doanh nghiep|chung toi|cua toi|ben toi|ho so|tuan thu|doanh thu|tinh trang)\b/i.test(
+      historyText,
+    );
+  const includeEnterpriseContext =
+    isEnterpriseQuery || (Boolean(options?.isFollowUp) && conversationMentionsEnterprise);
+
+  const conversationStatedFacts = extractConversationStatedFacts(options?.history || []);
+  const conversationFactsSection =
+    conversationStatedFacts.length > 0
+      ? `THÔNG TIN NGƯỜI DÙNG NÊU TRONG HỘI THOẠI (CHƯA GHI VÀO HỒ SƠ):\n` +
+        conversationStatedFacts.map((item, idx) => `- Lượt nêu ${idx + 1}: "${item}"`).join('\n')
+      : '';
 
   if (isDocAuditQuery) {
     (org.contextFacts || []).forEach((f: any) => {
@@ -286,14 +359,31 @@ export function buildEnterpriseDenseContext(
     )
     .join('\n\n');
 
+  const isRateUnverified = fin.citRateStatus === 'unverified_default_20';
+  const citRateDisplay = isRateUnverified
+    ? 'Chưa xác định (thiếu doanh thu năm trước liền kề; tạm minh họa 20%)'
+    : `${Math.round(fin.appliedCitRate * 100)}%`;
+  const citTaxDisplay = isRateUnverified
+    ? `${fin.estimatedCit.toLocaleString('vi-VN')} VNĐ (chỉ là số tạm minh họa theo mức 20% vì thiếu doanh thu năm trước)`
+    : `${fin.estimatedCit.toLocaleString('vi-VN')} VNĐ`;
+  const prepayDisplay = isRateUnverified
+    ? `${fin.prepayment80.toLocaleString('vi-VN')} VNĐ (tạm minh họa 80%; cần xác nhận doanh thu năm trước liền kề)`
+    : `${fin.prepayment80.toLocaleString('vi-VN')} VNĐ`;
+
   let financialSection =
     `SỐ LIỆU SỔ KÊ KHAI THU CHI & THUẾ TNDN NĂM ${fin.currentYear} (DỮ LIỆU THỰC TẾ):\n` +
-    `- Tổng doanh thu ghi nhận: ${fin.totalRevenue.toLocaleString('vi-VN')} VNĐ (${fin.citRevenues.length} khoản thu)\n` +
+    `- Tổng doanh thu ghi nhận năm ${fin.currentYear}: ${fin.totalRevenue.toLocaleString('vi-VN')} VNĐ (${fin.citRevenues.length} khoản thu)\n` +
+    `- Tổng doanh thu năm trước liền kề (${fin.priorYear ?? fin.currentYear - 1}): ${
+      fin.priorYearRevenue !== null && fin.priorYearRevenue !== undefined
+        ? `${fin.priorYearRevenue.toLocaleString('vi-VN')} VNĐ`
+        : 'Chưa ghi nhận dữ liệu'
+    }\n` +
     `- Tổng chi phí kế toán: ${fin.totalExpense.toLocaleString('vi-VN')} VNĐ (${fin.citExpenses.length} khoản chi)\n` +
     `- Chi phí loại trừ Mục B4 (không được trừ khi tính thuế TNDN): ${fin.totalDisallowed.toLocaleString('vi-VN')} VNĐ (${fin.disallowedExpenses.length} khoản rủi ro)\n` +
     `- Thu nhập chịu thuế ước tính: ${fin.taxableIncome.toLocaleString('vi-VN')} VNĐ\n` +
-    `- Thuế TNDN tạm tính năm (20%): ${fin.estimatedCit.toLocaleString('vi-VN')} VNĐ\n` +
-    `- Nghĩa vụ tạm nộp 4 quý tối thiểu 80% (NĐ 91/2022): ${fin.prepayment80.toLocaleString('vi-VN')} VNĐ\n`;
+    `- Thuế suất TNDN áp dụng (${fin.citRateStatus || 'cần xác minh'}): ${citRateDisplay} (${fin.citRateReason || ''})\n` +
+    `- Thuế TNDN tạm tính năm ${fin.currentYear}: ${citTaxDisplay}\n` +
+    `- Nghĩa vụ tạm nộp 4 quý tối thiểu 80% (NĐ 91/2022): ${prepayDisplay}\n`;
 
   if (fin.disallowedExpenses.length > 0) {
     financialSection +=
@@ -353,11 +443,14 @@ export function buildEnterpriseDenseContext(
     `- Không thuộc diện áp dụng (NOT_APPLICABLE): ${auditReport.summary.notApplicable}\n\n` +
     `CHI TIẾT DANH MỤC NGHĨA VỤ THUẾ CỦA DOANH NGHIỆP:\n` +
     `${obligationsBreakdown}\n\n` +
+    (conversationFactsSection ? `${conversationFactsSection}\n\n` : '') +
     `CÁC THẺ NGỮ CẢNH HỆ THỐNG GHI NHẬN:\n${enrichedFactDetails}`;
 
   return {
     isSelfOrgSubject,
     isEnterpriseQuery,
+    includeEnterpriseContext,
+    conversationFactsSection,
     relevantFacts,
     auditReport,
     denseContext,

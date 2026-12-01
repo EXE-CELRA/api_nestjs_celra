@@ -37,14 +37,17 @@ export const CORE_LEGAL_DOC_LINKS: Record<string, string> = {
 // Chuẩn hóa và làm sạch link văn bản từ DLPL API (xóa bỏ lặp thư mục, đuôi .html.html và bảo toàn anchor #dieu_...)
 export function cleanDLPLUrl(rawUrl?: string): string {
   if (!rawUrl) return '';
-  let clean = rawUrl.replace(/\.html\.html$/i, '.html');
+  let clean = rawUrl.trim().replace(/\.html\.html$/i, '.html');
+  if (!/^https?:\/\//i.test(clean)) {
+    return '';
+  }
   const hashIndex = clean.indexOf('#');
   let hash = '';
   if (hashIndex !== -1) {
     hash = clean.slice(hashIndex);
     clean = clean.slice(0, hashIndex);
   }
-  const m = clean.match(/(van-ban\/[^\/]+\/[a-zA-Z0-9_\-]+-\d+\.html)$/i);
+  const m = clean.match(/(van-ban\/[^/]+\/[a-zA-Z0-9_-]+\.html)$/i);
   if (m) {
     return `https://dulieuphapluat.vn/${m[1]}${hash}`;
   }
@@ -172,21 +175,58 @@ export const CANONICAL_LEGAL_DOCS: Record<string, CanonicalLegalDoc> = {
   },
 };
 
+export interface LegalCitationRecord {
+  sourceId?: string;
+  title: string;
+  docNumber: string;
+  articleNumber?: string;
+  sourceUrl?: string;
+  validityStatus?: string;
+}
+
 /**
- * Trích xuất danh sách văn bản pháp lý thực sự được trích dẫn trong câu trả lời
- * Tuyệt đối không sinh văn bản giả, không cắt cụt chữ (ví dụ 91/2022/N), không bắt chữ "luật v"
+ * Trích xuất & xác thực danh sách văn bản pháp lý được đề cập trong câu trả lời.
+ * - Khi có `verifiedSources` (luồng Chat AI): CHỈ chấp nhận các văn bản thực sự nằm trong
+ *   `verifiedSources` đã truy xuất từ DB nội bộ / DLPL, tuyệt đối KHÔNG tự tạo citation
+ *   hay URL tìm kiếm giả cho văn bản do LLM tự sinh.
+ * - Khi không truyền `verifiedSources` (unit test đối chiếu văn bản chuẩn): chỉ khớp trong
+ *   danh mục `CANONICAL_LEGAL_DOCS` đã xác thực, không sinh URL tìm kiếm tổng hợp.
  */
 export function extractLegalCitationsFromText(
   text?: string,
-): Array<{ title: string; docNumber: string; articleNumber?: string; sourceUrl?: string }> {
+  verifiedSources?: LegalCitationRecord[],
+): LegalCitationRecord[] {
   if (!text) return [];
 
-  const results: Array<{ title: string; docNumber: string; articleNumber?: string; sourceUrl?: string }> = [];
+  const results: LegalCitationRecord[] = [];
   const addedKeys = new Set<string>();
 
-  // 1. Quét đối chiếu danh mục văn bản pháp luật chính thức
+  if (Array.isArray(verifiedSources)) {
+    const normalizedText = text.toLowerCase();
+    for (const src of verifiedSources) {
+      const docNum = (src.docNumber || '').trim();
+      const shortKey = docNum.match(/\d+\/\d{4}/)?.[0] || docNum;
+      const matchesDoc =
+        (docNum && normalizedText.includes(docNum.toLowerCase())) ||
+        (shortKey && normalizedText.includes(shortKey.toLowerCase())) ||
+        (src.sourceId && normalizedText.includes(src.sourceId.toLowerCase()));
+
+      if (matchesDoc) {
+        const dedupeKey = (docNum || src.title).toLowerCase();
+        if (!addedKeys.has(dedupeKey)) {
+          const cleanUrl = cleanDLPLUrl(src.sourceUrl);
+          results.push({
+            ...src,
+            sourceUrl: cleanUrl || undefined,
+          });
+          addedKeys.add(dedupeKey);
+        }
+      }
+    }
+    return results.slice(0, 6);
+  }
+
   for (const [key, doc] of Object.entries(CANONICAL_LEGAL_DOCS)) {
-    // Chỉ khớp khi trong văn bản thực sự có chứa số hiệu văn bản (ví dụ "91/2022" hoặc "38/2019/QH14")
     const keyRegex = new RegExp(`\\b${key.replace('/', '\\/')}(?:\\/[A-ZĐđa-z0-9\\-]+)?\\b`, 'i');
     if (keyRegex.test(text)) {
       results.push({
@@ -200,29 +240,40 @@ export function extractLegalCitationsFromText(
     }
   }
 
-  // 2. Quét các văn bản quy phạm pháp luật khác có số hiệu chuẩn mực (số/năm/ký-hiệu)
-  // Bắt buộc phải có chữ số, dấu gạch chéo, năm 4 chữ số và hậu tố (NĐ-CP, TT-BTC, QH15...)
-  const strictLegalRegex = /(?:Nghị định|Thông tư|Quyết định)\s+(?:số\s+)?(\d+\/\d{4}\/[A-ZĐđ0-9\-]+)|(?:Luật\s+(?:số\s+)?(\d+\/\d{4}\/QH\d+))/gi;
-  let match: RegExpExecArray | null;
-  while ((match = strictLegalRegex.exec(text)) !== null) {
-    const fullMatch = match[0].trim();
-    const docNumber = (match[1] || match[2] || '').trim();
-    if (!docNumber || docNumber.length < 6) continue;
+  return results.slice(0, 4);
+}
 
-    const lowerNum = docNumber.toLowerCase();
-    if (addedKeys.has(lowerNum)) continue;
-
-    // Tìm URL tương ứng
-    const matchedUrl = matchCoreLegalDocUrl(docNumber) || `https://dulieuphapluat.vn/van-ban/tim-kiem.html?q=${encodeURIComponent(docNumber)}`;
-
-    results.push({
-      title: fullMatch,
-      docNumber: docNumber,
-      articleNumber: 'Văn bản quy phạm pháp luật',
-      sourceUrl: matchedUrl,
-    });
-    addedKeys.add(lowerNum);
+/**
+ * Hậu kiểm các số hiệu văn bản xuất hiện trong câu trả lời LLM so với nguồn đã truy xuất.
+ * Trả về danh sách số hiệu chưa có trong nguồn đã xác thực để cảnh báo / loại bỏ.
+ */
+export function findUnverifiedDocNumbersInText(
+  text: string,
+  verifiedSources: LegalCitationRecord[],
+): string[] {
+  if (!text) return [];
+  const verifiedSet = new Set<string>();
+  for (const src of verifiedSources) {
+    if (src.docNumber) {
+      verifiedSet.add(src.docNumber.toLowerCase());
+      const short = src.docNumber.match(/\d+\/\d{4}/)?.[0];
+      if (short) verifiedSet.add(short.toLowerCase());
+    }
   }
 
-  return results.slice(0, 4);
+  const unverified: string[] = [];
+  const strictLegalRegex =
+    /(?:Nghị định|Thông tư|Quyết định|Nghị quyết|Luật)\s+(?:số\s+)?(\d+\/\d{4}(?:\/[A-ZĐđa-z0-9-]+)?)/gi;
+  let match: RegExpExecArray | null;
+  while ((match = strictLegalRegex.exec(text)) !== null) {
+    const docNumber = (match[1] || '').trim();
+    if (!docNumber || docNumber.length < 6) continue;
+    const lower = docNumber.toLowerCase();
+    const short = docNumber.match(/\d+\/\d{4}/)?.[0]?.toLowerCase();
+    const isVerified = verifiedSet.has(lower) || (short ? verifiedSet.has(short) : false);
+    if (!isVerified && !unverified.includes(docNumber)) {
+      unverified.push(docNumber);
+    }
+  }
+  return unverified;
 }
