@@ -138,13 +138,29 @@ export class SurveyService {
         }
       }
 
-      // Cập nhật thông tin thực thể Organization an toàn
+      // Cập nhật thông tin thực thể Organization an toàn (đồng bộ đủ legalType & industry để chống vênh dữ liệu)
+      const mappedLegalType = p.companyTypeTag
+        ? p.companyTypeTag === 'TAG_HKD'
+          ? 'Hộ kinh doanh cá thể'
+          : p.companyTypeTag === 'TAG_TNHH_1TV'
+          ? 'Công ty TNHH Một thành viên'
+          : p.companyTypeTag === 'TAG_JSC'
+          ? 'Công ty Cổ phần'
+          : 'Công ty TNHH Hai thành viên trở lên'
+        : undefined;
+      const mappedIndustry =
+        Array.isArray(p.industryTags) && p.industryTags.length > 0
+          ? p.industryTags.join(', ')
+          : undefined;
+
       try {
         await this.prisma.organization.update({
           where: { id: targetOrgId },
           data: {
             name: p.companyName || undefined,
             taxCode: p.taxCode || undefined,
+            ...(mappedLegalType && { legalType: mappedLegalType }),
+            ...(mappedIndustry && { industry: mappedIndustry }),
             employeeCount: Number(p.employeeCount) || (p.employeeScale === 'under_10' ? 8 : p.employeeScale === '10_to_50' ? 25 : 60),
             revenueStatus: p.isNewlyEstablished ? 'newly_established' : (p.annualRevenue || 0) <= 50000000000 ? 'under_50b' : 'over_50b',
           },

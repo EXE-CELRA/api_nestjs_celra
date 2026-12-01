@@ -26,10 +26,12 @@ import { OrganizationMembershipGuard } from '../../common/guards/organization-me
 import { AdminOnlyGuard } from '../../common/guards/admin-only.guard';
 import { CurrentUser, ValidatedOrgId, SkipOrgMembership } from '../../common/decorators/current-user.decorator';
 import { TaskStatus, UserRole, WaitingOnRole, StatutoryCycleType } from '@prisma/client';
+import { PermissionGuard } from '../organization-role/permission.guard';
+import { RequirePermission } from '../organization-role/require-permission.decorator';
 
 @ApiTags('Tasks & Checklists (Quản lý Tác vụ, Quy trình & Nhắc hạn)')
 @Controller('tasks')
-@UseGuards(JwtAuthGuard, OrganizationMembershipGuard)
+@UseGuards(JwtAuthGuard, OrganizationMembershipGuard, PermissionGuard)
 @ApiBearerAuth()
 export class TaskController {
   constructor(
@@ -46,7 +48,12 @@ export class TaskController {
   }
 
   @Post()
-
+  @RequirePermission({
+    code: 'task.create',
+    moduleCode: 'task',
+    name: 'Tạo nhiệm vụ tuân thủ mới',
+    action: 'create',
+  })
   @ApiHeader({ name: 'x-organization-id', description: 'ID Doanh nghiệp' })
   @ApiOperation({ summary: 'Tạo tác vụ tuân thủ mới' })
   async create(
@@ -57,6 +64,12 @@ export class TaskController {
   }
 
   @Get()
+  @RequirePermission({
+    code: 'task.view',
+    moduleCode: 'task',
+    name: 'Xem nhiệm vụ, checklist, thông báo & lịch tuân thủ',
+    action: 'view',
+  })
   @ApiHeader({ name: 'x-organization-id', description: 'ID Doanh nghiệp' })
   @ApiQuery({ name: 'status', enum: TaskStatus, required: false })
   @ApiQuery({ name: 'assigneeRole', enum: UserRole, required: false })
@@ -83,7 +96,28 @@ export class TaskController {
     });
   }
 
+  @Get('dashboard-summary')
+  @RequirePermission({
+    code: 'task.view',
+    moduleCode: 'task',
+    name: 'Xem nhiệm vụ, checklist, thông báo & lịch tuân thủ',
+    action: 'view',
+  })
+  @ApiHeader({ name: 'x-organization-id', description: 'ID Doanh nghiệp' })
+  @ApiOperation({
+    summary: 'Tổng hợp toàn bộ chỉ số Dashboard tuân thủ (Điểm, Tổng nghĩa vụ, Ưu tiên cao/Quá hạn nguy hiểm, Phân bổ biểu đồ)',
+  })
+  async getDashboardSummary(@ValidatedOrgId() orgId: string) {
+    return this.taskService.getDashboardSummary(orgId);
+  }
+
   @Get('checklists')
+  @RequirePermission({
+    code: 'task.view',
+    moduleCode: 'task',
+    name: 'Xem nhiệm vụ, checklist, thông báo & lịch tuân thủ',
+    action: 'view',
+  })
   @ApiHeader({ name: 'x-organization-id', description: 'ID Doanh nghiệp' })
   @ApiOperation({ summary: 'Lấy danh mục Checklists tuân thủ và tiến độ hoàn thành' })
   async getChecklists(@ValidatedOrgId() orgId: string) {
@@ -91,6 +125,12 @@ export class TaskController {
   }
 
   @Get('notifications')
+  @RequirePermission({
+    code: 'task.view',
+    moduleCode: 'task',
+    name: 'Xem nhiệm vụ, checklist, thông báo & lịch tuân thủ',
+    action: 'view',
+  })
   @ApiHeader({ name: 'x-organization-id', description: 'ID Doanh nghiệp' })
   @ApiQuery({ name: 'unreadOnly', type: Boolean, required: false })
   @ApiOperation({ summary: 'Lấy danh sách thông báo nhắc hạn tuân thủ trong ứng dụng' })
@@ -103,6 +143,12 @@ export class TaskController {
   }
 
   @Patch('notifications/:id/read')
+  @RequirePermission({
+    code: 'task.update',
+    moduleCode: 'task',
+    name: 'Thực hiện nhiệm vụ (đổi trạng thái, bình luận, tự xác nhận)',
+    action: 'update',
+  })
   @ApiOperation({ summary: 'Đánh dấu thông báo nhắc hạn đã đọc' })
   async markNotificationRead(
     @Param('id') notificationId: string,
@@ -112,6 +158,12 @@ export class TaskController {
   }
 
   @Post('notifications/read-all')
+  @RequirePermission({
+    code: 'task.update',
+    moduleCode: 'task',
+    name: 'Thực hiện nhiệm vụ (đổi trạng thái, bình luận, tự xác nhận)',
+    action: 'update',
+  })
   @ApiHeader({ name: 'x-organization-id', description: 'ID Doanh nghiệp' })
   @ApiOperation({ summary: 'Đánh dấu tất cả thông báo nhắc hạn đã đọc' })
   async markAllNotificationsRead(
@@ -131,6 +183,12 @@ export class TaskController {
   }
 
   @Get('calendar-notes')
+  @RequirePermission({
+    code: 'task.view',
+    moduleCode: 'task',
+    name: 'Xem nhiệm vụ, checklist, thông báo & lịch tuân thủ',
+    action: 'view',
+  })
   @ApiHeader({ name: 'x-organization-id', description: 'ID Doanh nghiệp' })
   @ApiQuery({ name: 'month', required: false, description: 'Lọc theo tháng dạng YYYY-MM' })
   @ApiOperation({ summary: 'Lấy danh sách ghi chú lịch tuân thủ của doanh nghiệp' })
@@ -142,6 +200,12 @@ export class TaskController {
   }
 
   @Post('calendar-notes')
+  @RequirePermission({
+    code: 'task.calendar_manage',
+    moduleCode: 'task',
+    name: 'Tạo, sửa, xóa ghi chú lịch tuân thủ',
+    action: 'manage',
+  })
   @ApiHeader({ name: 'x-organization-id', description: 'ID Doanh nghiệp' })
   @ApiOperation({ summary: 'Tạo ghi chú lịch tuân thủ mới' })
   async createCalendarNote(
@@ -154,6 +218,12 @@ export class TaskController {
   }
 
   @Patch('calendar-notes/:id')
+  @RequirePermission({
+    code: 'task.calendar_manage',
+    moduleCode: 'task',
+    name: 'Tạo, sửa, xóa ghi chú lịch tuân thủ',
+    action: 'manage',
+  })
   @ApiHeader({ name: 'x-organization-id', description: 'ID Doanh nghiệp' })
   @ApiOperation({ summary: 'Cập nhật ghi chú lịch' })
   async updateCalendarNote(
@@ -165,6 +235,12 @@ export class TaskController {
   }
 
   @Delete('calendar-notes/:id')
+  @RequirePermission({
+    code: 'task.calendar_manage',
+    moduleCode: 'task',
+    name: 'Tạo, sửa, xóa ghi chú lịch tuân thủ',
+    action: 'manage',
+  })
   @ApiHeader({ name: 'x-organization-id', description: 'ID Doanh nghiệp' })
   @ApiOperation({ summary: 'Xóa ghi chú lịch' })
   async deleteCalendarNote(
@@ -175,6 +251,12 @@ export class TaskController {
   }
 
   @Get(':id')
+  @RequirePermission({
+    code: 'task.view',
+    moduleCode: 'task',
+    name: 'Xem nhiệm vụ, checklist, thông báo & lịch tuân thủ',
+    action: 'view',
+  })
   @ApiHeader({ name: 'x-organization-id', description: 'ID Doanh nghiệp' })
   @ApiOperation({ summary: 'Lấy chi tiết tác vụ (Bằng chứng, Bình luận, Timeline)' })
   async findOne(
@@ -185,6 +267,12 @@ export class TaskController {
   }
 
   @Patch(':id/status')
+  @RequirePermission({
+    code: 'task.update',
+    moduleCode: 'task',
+    name: 'Thực hiện nhiệm vụ (đổi trạng thái, bình luận, tự xác nhận)',
+    action: 'update',
+  })
   @ApiHeader({ name: 'x-organization-id', description: 'ID Doanh nghiệp' })
   @ApiOperation({ summary: 'Cập nhật trạng thái tác vụ & Ai đang chờ ai' })
   async updateStatus(
@@ -197,6 +285,12 @@ export class TaskController {
   }
 
   @Patch(':id/priority')
+  @RequirePermission({
+    code: 'task.update',
+    moduleCode: 'task',
+    name: 'Thực hiện nhiệm vụ (đổi trạng thái, bình luận, tự xác nhận)',
+    action: 'update',
+  })
   @ApiHeader({ name: 'x-organization-id', description: 'ID Doanh nghiệp' })
   @ApiOperation({ summary: 'Chủ DN tùy biến mức độ ưu tiên vận hành (Tách bạch rủi ro luật định)' })
   async updatePriority(
@@ -209,6 +303,12 @@ export class TaskController {
   }
 
   @Post(':id/comments')
+  @RequirePermission({
+    code: 'task.update',
+    moduleCode: 'task',
+    name: 'Thực hiện nhiệm vụ (đổi trạng thái, bình luận, tự xác nhận)',
+    action: 'update',
+  })
   @ApiHeader({ name: 'x-organization-id', description: 'ID Doanh nghiệp' })
   @ApiOperation({ summary: 'Thêm bình luận trao đổi vào tác vụ' })
   async addComment(
@@ -221,6 +321,12 @@ export class TaskController {
   }
 
   @Post(':id/self-certify')
+  @RequirePermission({
+    code: 'task.update',
+    moduleCode: 'task',
+    name: 'Thực hiện nhiệm vụ (đổi trạng thái, bình luận, tự xác nhận)',
+    action: 'update',
+  })
   @ApiHeader({ name: 'x-organization-id', description: 'ID Doanh nghiệp' })
   @ApiOperation({ summary: 'Xác nhận tự chịu trách nhiệm (Không tải bằng chứng)' })
   async selfCertify(

@@ -1252,26 +1252,42 @@ export class AIAssistantService implements OnModuleInit, OnModuleDestroy {
                   syncedDocs.push(docData);
                   updatedCount++;
                   try {
-                    await this.prisma.legalDocument.upsert({
+                    const existingDoc = await this.prisma.legalDocument.findUnique({
                       where: { code: docData.code },
-                      update: {
-                        name: docData.name,
-                        issuedBy: docData.issuedBy,
-                        status: docData.status,
-                        effectiveDate: docData.effectiveDate,
-                        sourceUrl: docData.sourceUrl,
-                        syncedAt: new Date(),
-                      },
-                      create: {
-                        code: docData.code,
-                        name: docData.name,
-                        category: docData.category,
-                        issuedBy: docData.issuedBy,
-                        status: docData.status,
-                        effectiveDate: docData.effectiveDate,
-                        sourceUrl: docData.sourceUrl,
-                      },
                     });
+                    if (!existingDoc) {
+                      await this.prisma.legalDocument.create({
+                        data: {
+                          code: docData.code,
+                          name: docData.name,
+                          category: docData.category,
+                          issuedBy: docData.issuedBy,
+                          status: docData.status,
+                          effectiveDate: docData.effectiveDate,
+                          sourceUrl: docData.sourceUrl,
+                        },
+                      });
+                    } else {
+                      const hasChanged =
+                        existingDoc.name !== docData.name ||
+                        (existingDoc.issuedBy || '') !== docData.issuedBy ||
+                        existingDoc.status !== docData.status ||
+                        (existingDoc.effectiveDate || '') !== docData.effectiveDate ||
+                        existingDoc.sourceUrl !== docData.sourceUrl;
+                      if (hasChanged) {
+                        await this.prisma.legalDocument.update({
+                          where: { code: docData.code },
+                          data: {
+                            name: docData.name,
+                            issuedBy: docData.issuedBy,
+                            status: docData.status,
+                            effectiveDate: docData.effectiveDate,
+                            sourceUrl: docData.sourceUrl,
+                            syncedAt: new Date(),
+                          },
+                        });
+                      }
+                    }
                   } catch (upsertErr: unknown) {
                     this.logger.warn(
                       `Bỏ qua lỗi lưu văn bản ${docData.code}: ${upsertErr instanceof Error ? upsertErr.message : String(upsertErr)}`,

@@ -1,4 +1,11 @@
-import { IsString, IsOptional, IsInt, IsBoolean, Min } from 'class-validator';
+import {
+  IsString,
+  IsOptional,
+  IsInt,
+  IsBoolean,
+  IsArray,
+  Min,
+} from 'class-validator';
 
 export class CreateOrganizationDto {
   @IsOptional()
@@ -111,4 +118,32 @@ export class UpdateOrganizationDto {
   @IsOptional()
   @IsBoolean()
   hasOnlineSales?: boolean;
+}
+
+export class UpdateBusinessProfileDto {
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  employeeCount?: number;
+
+  @IsOptional()
+  @IsArray()
+  @IsString({ each: true })
+  industryTags?: string[];
+
+  @IsOptional()
+  @IsString()
+  address?: string;
+
+  @IsOptional()
+  @IsString()
+  representativeName?: string;
+
+  @IsOptional()
+  @IsBoolean()
+  hasOnlineSales?: boolean;
+
+  @IsOptional()
+  @IsString()
+  note?: string;
 }

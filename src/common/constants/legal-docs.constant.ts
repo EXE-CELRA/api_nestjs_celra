@@ -226,3 +226,47 @@ export function extractLegalCitationsFromText(
 
   return results.slice(0, 4);
 }
+
+export const APPROVED_LEGAL_UPDATES_CONFIG_KEY = 'APPROVED_LEGAL_UPDATES';
+
+export const DEFAULT_LEGAL_UPDATE_OPTIONS = [
+  'Đã hoàn thành / Tuân thủ đầy đủ',
+  'Đang chuẩn bị / Có một phần',
+  'Chưa thực hiện / Chưa có',
+  'Chưa rõ quy định',
+];
+
+export interface ApprovedLegalUpdateRecord {
+  id: string;
+  sourceType: 'LEGAL_DOCUMENT' | 'RULE';
+  sourceCode: string;
+  sourceVersion: string;
+  title: string;
+  legalReference: string;
+  issuedBy: string;
+  effectiveDate: string;
+  sourceUrl?: string;
+  question: string;
+  options: string[];
+  approvedAt: string;
+  approvedBy?: string;
+  isActive: boolean;
+}
+
+export function parseApprovedLegalUpdates(raw?: string | null): ApprovedLegalUpdateRecord[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (item): item is ApprovedLegalUpdateRecord =>
+        Boolean(item) &&
+        typeof item === 'object' &&
+        typeof item.id === 'string' &&
+        typeof item.sourceCode === 'string' &&
+        typeof item.title === 'string',
+    );
+  } catch {
+    return [];
+  }
+}

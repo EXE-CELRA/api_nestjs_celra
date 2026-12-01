@@ -3,20 +3,75 @@ import {
   BadRequestException,
   NotFoundException,
   ForbiddenException,
+  Optional,
 } from '@nestjs/common';
 import * as bcrypt from 'bcrypt';
+import * as crypto from 'crypto';
 import { PrismaService } from '../../database/prisma.service';
 import { InviteMemberDto, UpdateMemberDto } from './dto/membership.dto';
 import { MembershipStatus, UserRole } from '@prisma/client';
 import { OrganizationMembershipGuard } from '../../common/guards/organization-membership.guard';
+import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
+import { PermissionGuard } from '../organization-role/permission.guard';
+import { EmailService } from '../auth/email.service';
 
 @Injectable()
 export class MembershipService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() private readonly emailService?: EmailService,
+  ) {}
+
+  private generateTempPassword(length = 10): string {
+    const upper = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
+    const lower = 'abcdefghijkmnopqrstuvwxyz';
+    const digits = '23456789';
+    const special = '@#$!';
+    const all = upper + lower + digits + special;
+
+    const chars: string[] = [
+      upper[crypto.randomInt(upper.length)],
+      lower[crypto.randomInt(lower.length)],
+      digits[crypto.randomInt(digits.length)],
+      special[crypto.randomInt(special.length)],
+    ];
+
+    for (let i = chars.length; i < length; i++) {
+      chars.push(all[crypto.randomInt(all.length)]);
+    }
+
+    // Fisher-Yates shuffle bằng crypto.randomInt
+    for (let i = chars.length - 1; i > 0; i--) {
+      const j = crypto.randomInt(i + 1);
+      [chars[i], chars[j]] = [chars[j], chars[i]];
+    }
+
+    return chars.join('');
+  }
 
   async invite(orgId: string, dto: InviteMemberDto) {
+    let resolvedRoleId: string | undefined = undefined;
+    let resolvedBaseRole: UserRole =
+      dto.role && dto.role !== UserRole.admin ? dto.role : UserRole.staff;
+    let resolvedRoleTitle = dto.roleTitle;
+
+    if (dto.organizationRoleId) {
+      const targetOrgRole = await this.prisma.organizationRole.findUnique({
+        where: { id: dto.organizationRoleId },
+      });
+      if (!targetOrgRole || targetOrgRole.organizationId !== orgId || !targetOrgRole.isActive) {
+        throw new BadRequestException('Vai trò được chọn không tồn tại hoặc đang tạm ngưng.');
+      }
+      if (targetOrgRole.isProtected || targetOrgRole.code === 'OWNER') {
+        throw new ForbiddenException('Không thể mời thành viên mới trực tiếp với vai trò Chủ doanh nghiệp.');
+      }
+      resolvedRoleId = targetOrgRole.id;
+      resolvedBaseRole = targetOrgRole.baseSystemRole;
+      resolvedRoleTitle = resolvedRoleTitle || targetOrgRole.name;
+    }
+
     // Chặn leo thang đặc quyền: Không cho phép mời thành viên với vai trò admin hệ thống
-    const safeRole = dto.role === UserRole.admin ? UserRole.hr_staff : dto.role;
+    const safeRole = resolvedBaseRole === UserRole.admin ? UserRole.hr_staff : resolvedBaseRole;
 
     if (dto.departmentId) {
       const dept = await this.prisma.department.findFirst({
@@ -28,21 +83,27 @@ export class MembershipService {
       }
     }
 
+    const normalizedEmail = dto.email.toLowerCase().trim();
     let user = await this.prisma.user.findUnique({
-      where: { email: dto.email.toLowerCase() },
+      where: { email: normalizedEmail },
     });
 
+    let isNewUser = false;
+    let tempPassword: string | undefined;
+
     if (!user) {
-      // Tạo user mới với mật khẩu mặc định 12345678
-      const defaultPasswordHash = await bcrypt.hash('12345678', 10);
+      isNewUser = true;
+      tempPassword = this.generateTempPassword(10);
+      const randomPasswordHash = await bcrypt.hash(tempPassword, 10);
       user = await this.prisma.user.create({
         data: {
-          email: dto.email.toLowerCase(),
-          passwordHash: defaultPasswordHash,
-          name: dto.name,
+          email: normalizedEmail,
+          passwordHash: randomPasswordHash,
+          name: dto.name.trim(),
           role: safeRole,
-          roleTitle: dto.roleTitle || 'Thành viên',
+          roleTitle: resolvedRoleTitle || 'Thành viên',
           phone: dto.phone,
+          mustChangePassword: true,
         },
       });
     }
@@ -65,7 +126,8 @@ export class MembershipService {
         organizationId: orgId,
         userId: user.id,
         role: safeRole,
-        roleTitle: dto.roleTitle || 'Thành viên',
+        roleTitle: resolvedRoleTitle || 'Thành viên',
+        organizationRoleId: resolvedRoleId,
         departmentId: dto.departmentId,
         status: MembershipStatus.active,
       },
@@ -80,6 +142,9 @@ export class MembershipService {
           },
         },
         department: true,
+        organizationRole: {
+          select: { id: true, code: true, name: true, isProtected: true, isSystem: true, isActive: true },
+        },
       },
     });
 
@@ -92,7 +157,34 @@ export class MembershipService {
     }
 
     OrganizationMembershipGuard.invalidateMembershipCache(orgId, user.id);
-    return membership;
+
+    const org = await this.prisma.organization.findUnique({
+      where: { id: orgId },
+      select: { name: true },
+    });
+    const frontendBase = (process.env.FRONTEND_URL || 'http://localhost:5173').replace(/\/+$/, '');
+    const loginUrl = `${frontendBase}/login`;
+
+    const emailSent = this.emailService
+      ? await this.emailService.sendMemberInviteEmail({
+          toEmail: user.email,
+          toName: user.name,
+          orgName: org?.name || 'Doanh nghiệp CELRA',
+          roleName: resolvedRoleTitle || safeRole,
+          loginUrl,
+          tempPassword,
+        })
+      : false;
+
+    return {
+      ...membership,
+      inviteInfo: {
+        isNewUser,
+        emailSent,
+        loginUrl,
+        ...(tempPassword ? { tempPassword } : {}),
+      },
+    };
   }
 
   async findAll(orgId: string) {
@@ -106,12 +198,146 @@ export class MembershipService {
             email: true,
             avatar: true,
             phone: true,
+            mustChangePassword: true,
+            isTwoFactorEnabled: true,
+            createdAt: true,
           },
         },
         department: true,
+        organizationRole: {
+          select: { id: true, code: true, name: true, isProtected: true, isSystem: true, isActive: true },
+        },
       },
       orderBy: { createdAt: 'asc' },
     });
+  }
+
+  async findOne(membershipId: string, orgId: string) {
+    const member = await this.prisma.membership.findUnique({
+      where: { id: membershipId },
+      include: {
+        user: {
+          select: {
+            id: true,
+            name: true,
+            email: true,
+            avatar: true,
+            phone: true,
+            roleTitle: true,
+            mustChangePassword: true,
+            isTwoFactorEnabled: true,
+            createdAt: true,
+          },
+        },
+        department: true,
+        organizationRole: {
+          include: {
+            rolePermissions: {
+              include: {
+                permission: {
+                  select: {
+                    code: true,
+                    name: true,
+                    moduleCode: true,
+                    moduleName: true,
+                    action: true,
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    });
+
+    if (!member || member.organizationId !== orgId) {
+      throw new NotFoundException('Không tìm thấy thành viên trong doanh nghiệp');
+    }
+
+    const isOwner =
+      member.role === UserRole.owner ||
+      member.organizationRole?.isProtected === true ||
+      member.organizationRole?.code === 'OWNER';
+
+    let permissions =
+      member.organizationRole?.rolePermissions.map((rp) => rp.permission) || [];
+
+    if (isOwner) {
+      permissions = await this.prisma.permissionCatalog.findMany({
+        where: { isActive: true, isDeprecated: false },
+        select: {
+          code: true,
+          name: true,
+          moduleCode: true,
+          moduleName: true,
+          action: true,
+        },
+        orderBy: [{ sortOrder: 'asc' }, { code: 'asc' }],
+      });
+    }
+
+    return {
+      ...member,
+      isOwner,
+      permissions,
+    };
+  }
+
+  async updateStatus(
+    membershipId: string,
+    orgId: string,
+    status: MembershipStatus,
+    actorUserId: string,
+  ) {
+    const member = await this.prisma.membership.findUnique({
+      where: { id: membershipId },
+      include: { organizationRole: true },
+    });
+
+    if (!member || member.organizationId !== orgId) {
+      throw new NotFoundException('Không tìm thấy thành viên trong doanh nghiệp');
+    }
+
+    if (member.userId === actorUserId && status !== MembershipStatus.active) {
+      throw new BadRequestException('Không thể tự khóa tài khoản của chính mình.');
+    }
+
+    const isTargetOwner =
+      member.role === UserRole.owner ||
+      member.organizationRole?.isProtected === true ||
+      member.organizationRole?.code === 'OWNER';
+
+    if (isTargetOwner && status !== MembershipStatus.active) {
+      throw new ForbiddenException('Không thể khóa tài khoản Chủ doanh nghiệp (OWNER).');
+    }
+
+    const updated = await this.prisma.membership.update({
+      where: { id: membershipId },
+      data: { status },
+      include: {
+        user: {
+          select: {
+            id: true,
+            name: true,
+            email: true,
+            avatar: true,
+            phone: true,
+            mustChangePassword: true,
+            isTwoFactorEnabled: true,
+            createdAt: true,
+          },
+        },
+        department: true,
+        organizationRole: {
+          select: { id: true, code: true, name: true, isProtected: true, isSystem: true, isActive: true },
+        },
+      },
+    });
+
+    OrganizationMembershipGuard.invalidateMembershipCache(orgId, member.userId);
+    JwtAuthGuard.invalidateUserSessionCache(member.userId);
+
+    return updated;
   }
 
   async update(membershipId: string, dto: UpdateMemberDto, orgId?: string) {
@@ -142,6 +368,17 @@ export class MembershipService {
       ...(dto.role === UserRole.admin ? { role: UserRole.hr_staff } : {}),
     };
 
+    if (dto.organizationRoleId) {
+      const targetOrgRole = await this.prisma.organizationRole.findUnique({
+        where: { id: dto.organizationRoleId },
+      });
+      if (!targetOrgRole || targetOrgRole.organizationId !== membership.organizationId || !targetOrgRole.isActive) {
+        throw new BadRequestException('Vai trò được chọn không hợp lệ hoặc đang tạm ngưng.');
+      }
+      sanitizedDto.role = targetOrgRole.baseSystemRole;
+      sanitizedDto.roleTitle = dto.roleTitle || targetOrgRole.name;
+    }
+
     const updated = await this.prisma.membership.update({
       where: { id: membershipId },
       data: sanitizedDto,
@@ -155,10 +392,16 @@ export class MembershipService {
           },
         },
         department: true,
+        organizationRole: {
+          select: { id: true, code: true, name: true, isProtected: true, isSystem: true, isActive: true },
+        },
       },
     });
 
     OrganizationMembershipGuard.invalidateMembershipCache(membership.organizationId, membership.userId);
+    if (updated.organizationRoleId) {
+      PermissionGuard.invalidateRoleCache(updated.organizationRoleId);
+    }
     return updated;
   }
 

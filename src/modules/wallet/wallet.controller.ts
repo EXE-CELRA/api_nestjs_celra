@@ -12,15 +12,14 @@ import { WalletService } from './wallet.service';
 import { DepositDto, BuyPackageDto, SandboxPaymentDto } from './dto/wallet.dto';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { OrganizationMembershipGuard } from '../../common/guards/organization-membership.guard';
-import { RolesGuard } from '../../common/guards/roles.guard';
-import { Roles } from '../../common/decorators/roles.decorator';
 import { CurrentUser, ValidatedOrgId, SkipOrgMembership } from '../../common/decorators/current-user.decorator';
 import { Public } from '../../common/decorators/public.decorator';
-import { UserRole } from '@prisma/client';
+import { PermissionGuard } from '../organization-role/permission.guard';
+import { RequirePermission } from '../organization-role/require-permission.decorator';
 
 @ApiTags('Wallet & Escrow (Ví Doanh nghiệp & Ký quỹ)')
 @Controller('wallets')
-@UseGuards(JwtAuthGuard, OrganizationMembershipGuard, RolesGuard)
+@UseGuards(JwtAuthGuard, OrganizationMembershipGuard, PermissionGuard)
 @ApiBearerAuth()
 export class WalletController {
   constructor(private readonly walletService: WalletService) {}
@@ -33,6 +32,12 @@ export class WalletController {
   }
 
   @Get('my-wallet')
+  @RequirePermission({
+    code: 'subscription.view',
+    moduleCode: 'subscription',
+    name: 'Xem gói dịch vụ, hóa đơn & ví doanh nghiệp',
+    action: 'view',
+  })
   @ApiHeader({ name: 'x-organization-id', description: 'ID Doanh nghiệp' })
   @ApiOperation({ summary: 'Lấy số dư khả dụng và số tiền tạm giữ (Hold) của ví doanh nghiệp' })
   async getWallet(
@@ -43,7 +48,12 @@ export class WalletController {
   }
 
   @Post('buy-package')
-  @Roles(UserRole.owner)
+  @RequirePermission({
+    code: 'subscription.manage',
+    moduleCode: 'subscription',
+    name: 'Nâng cấp gói dịch vụ & nạp ví doanh nghiệp',
+    action: 'manage',
+  })
   @ApiHeader({ name: 'x-organization-id', description: 'ID Doanh nghiệp' })
   @ApiOperation({ summary: 'Mua và kích hoạt gói Credit vào ví' })
   async buyPackage(
@@ -55,7 +65,12 @@ export class WalletController {
   }
 
   @Post('deposit')
-  @Roles(UserRole.owner)
+  @RequirePermission({
+    code: 'subscription.manage',
+    moduleCode: 'subscription',
+    name: 'Nâng cấp gói dịch vụ & nạp ví doanh nghiệp',
+    action: 'manage',
+  })
   @ApiHeader({ name: 'x-organization-id', description: 'ID Doanh nghiệp' })
   @ApiOperation({ summary: 'Nạp tiền thủ công / xác nhận nạp tiền vào ví' })
   async deposit(
@@ -90,6 +105,12 @@ export class WalletController {
   }
 
   @Get('transactions')
+  @RequirePermission({
+    code: 'subscription.view',
+    moduleCode: 'subscription',
+    name: 'Xem gói dịch vụ, hóa đơn & ví doanh nghiệp',
+    action: 'view',
+  })
   @ApiHeader({ name: 'x-organization-id', description: 'ID Doanh nghiệp' })
   @ApiOperation({ summary: 'Lấy lịch sử giao dịch sao kê ví doanh nghiệp' })
   async getTransactions(@ValidatedOrgId() orgId: string) {
